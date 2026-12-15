@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from rules import catalog
@@ -249,6 +250,25 @@ class CardSearchFilterTests(unittest.TestCase):
         self.assertNotIn("Amy Pond", thrasios_partners)
         self.assertNotIn("Candlekeep Sage", thrasios_partners)
 
+        # Regression: non-exact --partner queries must resolve once (O(N), not O(N^2)).
+        t0 = time.monotonic()
+        lower_partners = dict(
+            card_search.filter_cards(self.cards, commanders_only=True, partner="thrasios, triton hero")
+        )
+        friends_forever = dict(
+            card_search.filter_cards(self.cards, commanders_only=True, partner="Friends forever")
+        )
+        typo_partners = card_search.filter_cards(
+            self.cards, commanders_only=True, partner="Thrasios Typo Xyz"
+        )
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.0, f"non-exact --partner queries regressed to slow scan: {elapsed:.2f}s")
+        self.assertEqual(set(lower_partners), set(thrasios_partners))
+        self.assertIn("Cecily, Haunted Mage", friends_forever)
+        self.assertIn("Sophina, Spearsage Deserter", friends_forever)
+        self.assertNotIn("Thrasios, Triton Hero", friends_forever)
+        self.assertEqual(typo_partners, [])
+
 
 class CardSearchCLITests(unittest.TestCase):
     @classmethod
@@ -284,6 +304,23 @@ class CardSearchCLITests(unittest.TestCase):
         for row in data["results"]:
             self.assertLessEqual(row["cmc"], 2)
             self.assertTrue(set(row["id"]) <= {"U", "G"})
+
+        for query, expected_name in (
+            ("thrasios, triton hero", "Tymna the Weaver"),
+            ("Friends forever", "Cecily, Haunted Mage"),
+            ("Thrasios Typo Xyz", None),
+        ):
+            with self.subTest(partner_query=query):
+                t0 = time.monotonic()
+                qres = self.run_cli("commanders", "--partner", query, "--json")
+                elapsed = time.monotonic() - t0
+                self.assertEqual(qres.returncode, 0, qres.stderr)
+                self.assertLess(elapsed, 5.0, f"CLI --partner {query!r} took {elapsed:.2f}s")
+                qnames = [r["name"] for r in json.loads(qres.stdout)["results"]]
+                if expected_name is None:
+                    self.assertEqual(qnames, [])
+                else:
+                    self.assertIn(expected_name, qnames)
 
     def test_search_cli(self):
         res = self.run_cli(

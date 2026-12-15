@@ -29,7 +29,7 @@ TASK = "Read TASK.md in this directory. Complete the contest entry in this works
 
 _MAX_HTTP_BODY = 14 * 1024 * 1024
 _MAX_PRACTICE_QUEUE = 4
-_MAX_SYNC_FILE_BYTES = 4 * 1024 * 1024
+_MAX_SYNC_FILE_BYTES = LIMIT
 _MAX_SYNC_TOTAL_BYTES = 32 * 1024 * 1024
 _MAX_SYNC_FILES = 512
 
@@ -293,7 +293,7 @@ def _yaml_scalar(value) -> str:
 
 def _render_dsh_patch_yaml(spec: dict, *, api_key_env: str, base_url: str | None) -> str:
     """Build $DSH_HOME/cordis.patch.yml for headless DSH without embedding any secret values."""
-    model = spec.get("model") or (os.environ.get("DEEPSEEK_MODEL") if base_url else None)
+    model = spec.get("model") or (_lookup_secret_env(spec, "DEEPSEEK_MODEL") if base_url else None)
     lines: list[str] = []
     if base_url:
         model_id = model or "deepseek-chat"
@@ -378,6 +378,27 @@ def _provision_dsh_home(seat_runtime: Path, spec: dict, env: dict[str, str]):
     (dsh_home / "cordis.patch.yml").write_text(patch_yaml, encoding="utf-8")
 
 
+def _discover_git_bash_path() -> str | None:
+    """Locate Git for Windows bash.exe without resolving the WindowsApps WSL stub."""
+    candidates: list[Path] = []
+    git_exe = shutil.which("git.exe")
+    if git_exe:
+        try:
+            resolved = Path(git_exe).resolve()
+            if len(resolved.parents) > 1:
+                candidates.append(resolved.parents[1] / "bin" / "bash.exe")
+        except OSError:
+            pass
+    candidates.append(Path(r"C:\Program Files\Git\bin\bash.exe"))
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return None
+
+
 def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = None) -> dict[str, str]:
     """Build a minimal, scrubbed environment dictionary for a contestant subprocess."""
     env: dict[str, str] = {}
@@ -425,21 +446,41 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
         _provision_dsh_home(seat_runtime, spec, env)
     else:
         client_env_allow = {
-            "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
-                       "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CONFIG_DIR"),
-            "codex": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"),
+            "claude": (
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CONFIG_DIR",
+                "CLAUDE_CODE_GIT_BASH_PATH",
+            ),
+            "codex": ("CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"),
             "agy": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         }.get(client, ())
         for key in client_env_allow:
-            val = os.environ.get(key)
-            if val is not None:
+            val = _lookup_secret_env(spec, key)
+            if val:
                 env[key] = val
+        if client == "claude" and os.name == "nt" and not env.get("CLAUDE_CODE_GIT_BASH_PATH"):
+            git_bash = _discover_git_bash_path()
+            if git_bash:
+                env["CLAUDE_CODE_GIT_BASH_PATH"] = git_bash
         api_key_env = spec.get("api_key_env")
         if api_key_env:
             val = _lookup_secret_env(spec, api_key_env)
             if val:
                 env[api_key_env] = val
+                if client == "codex":
+                    env["CODEX_API_KEY"] = val
+                    env["OPENAI_API_KEY"] = val
+                elif client == "claude" and api_key_env != "ANTHROPIC_AUTH_TOKEN":
+                    env["ANTHROPIC_API_KEY"] = val
+                elif client == "agy":
+                    env["GEMINI_API_KEY"] = val
         base_url = spec.get("base_url")
+        if not base_url and spec.get("base_url_env"):
+            base_url = _lookup_secret_env(spec, spec["base_url_env"])
         if base_url:
             if client == "codex":
                 env["OPENAI_BASE_URL"] = base_url
@@ -469,13 +510,34 @@ def command(spec):
     dsh_flags = ["--profile", profile, "--permission-mode", "workspace-write", "--approval-policy", "never"]
     if spec.get("json", True):
         dsh_flags.append("--json")
+    codex_flags = [
+        "exec",
+        "--ignore-user-config",
+        "--ephemeral",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "workspace-write",
+        "-c",
+        'approval_policy="never"',
+        *(["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []),
+    ]
     commands = {
         "dsh": ([local / "node-win-x64/bin/node.exe", local / "@deepseek-ai/dsh/lib/bin.js"], dsh_flags),
-        "agy": ([CLIENTS / "agy.exe"], ["--mode", "accept-edits", "-p"]),
-        "claude": ([npm / "@anthropic-ai/claude-code/bin/claude.exe"],
-                   ["--permission-mode", "acceptEdits", "-p"]),
-        "codex": ([shutil.which("node.exe") or "node.exe", npm / "@openai/codex/bin/codex.js"],
-                  ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write"]),
+        "agy": ([CLIENTS / "agy.exe"], ["--sandbox", "--dangerously-skip-permissions", "--disable-slash-commands", "-p"]),
+        "claude": (
+            [npm / "@anthropic-ai/claude-code/bin/claude.exe"],
+            [
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Bash,Read,Edit,Write,Glob,Grep",
+                "--no-session-persistence",
+                "--safe-mode",
+                "-p",
+            ],
+        ),
+        "codex": ([shutil.which("node.exe") or "node.exe", npm / "@openai/codex/bin/codex.js"], codex_flags),
     }
     check(client in commands, f"unknown client: {client}")
     prefix, flags = commands[client]
@@ -872,6 +934,11 @@ class ContestantBroker:
         self._practice_lock = threading.Lock()
         self._queue_lock = threading.Lock()
         self._practice_waiting = 0
+        self._active_lock = threading.Lock()
+        self._active_loop: asyncio.AbstractEventLoop | None = None
+        self._active_task: asyncio.Task | None = None
+        self._cancelled_tasks: set[asyncio.Task] = set()
+        self._practice_threads: set[threading.Thread] = set()
         self._closed = False
 
         broker = self
@@ -884,13 +951,16 @@ class ContestantBroker:
 
             def _send_json(self, code: int, obj: dict):
                 body = encode(obj)
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    return
 
             def _authenticate(self) -> bool:
                 expected_host = f"127.0.0.1:{self.server.server_port}"
@@ -975,6 +1045,12 @@ class ContestantBroker:
             daemon_threads = True
             allow_reuse_address = False
 
+            def handle_error(self, request, client_address):
+                exc = sys.exc_info()[1]
+                if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                    return
+                super().handle_error(request, client_address)
+
         self._httpd = _Server(("127.0.0.1", 0), Handler)
         self.port = self._httpd.server_port
         self.url = f"http://127.0.0.1:{self.port}"
@@ -990,12 +1066,47 @@ class ContestantBroker:
         return self
 
     def close(self):
-        self._closed = True
+        def _cancel_if_needed(t):
+            if not t.done() and t.cancelling() == 0:
+                t.cancel()
+
+        with self._active_lock:
+            self._closed = True
+            loop = self._active_loop
+            task = self._active_task
+            threads = list(self._practice_threads)
+            cancel_first = loop is not None and task is not None and task not in self._cancelled_tasks
+            if cancel_first:
+                self._cancelled_tasks.add(task)
+        if cancel_first:
+            try:
+                loop.call_soon_threadsafe(_cancel_if_needed, task)
+            except RuntimeError:
+                pass
         try:
             self._httpd.shutdown()
         finally:
             self._httpd.server_close()
             self._thread.join(timeout=5)
+            # Re-check active task in case a practice thread registered a new task right before httpd shutdown.
+            with self._active_lock:
+                loop = self._active_loop
+                task = self._active_task
+                cancel_second = loop is not None and task is not None and task not in self._cancelled_tasks
+                if cancel_second:
+                    self._cancelled_tasks.add(task)
+                for t in self._practice_threads:
+                    if t not in threads:
+                        threads.append(t)
+            if cancel_second:
+                try:
+                    loop.call_soon_threadsafe(_cancel_if_needed, task)
+                except RuntimeError:
+                    pass
+            me = threading.current_thread()
+            for t in threads:
+                if t is not me and t.is_alive():
+                    t.join(timeout=15)
 
     def __enter__(self):
         return self.start()
@@ -1119,56 +1230,103 @@ class ContestantBroker:
                         return 429, {"ok": False, "error": "too many concurrent practice requests for this contestant (practice runs sequentially)"}
                     self._practice_waiting += 1
                 try:
-                    with self._practice_lock:
-                        if self._closed or time.time() >= self.deadline:
+                    cur_thread = threading.current_thread()
+                    with self._active_lock:
+                        if self._closed:
                             return 400, {"ok": False, "error": "development window closed"}
-                        with tempfile.TemporaryDirectory(prefix="ca-prac-out-") as out_tmp:
-                            out_dir = Path(out_tmp) / "game"
-                            fn = self._practice_fn
-                            if fn is None:
-                                import practice as practice_mod
-                                fn = practice_mod.practice
+                        self._practice_threads.add(cur_thread)
+                    try:
+                        with self._practice_lock:
+                            with self._active_lock:
+                                if self._closed:
+                                    return 400, {"ok": False, "error": "development window closed"}
+                            if self.deadline - time.time() <= 0.1:
+                                return 400, {"ok": False, "error": "deadline passed"}
+                            with tempfile.TemporaryDirectory(prefix="ca-prac-out-") as out_tmp:
+                                out_dir = Path(out_tmp) / "game"
+                                fn = self._practice_fn
+                                if fn is None:
+                                    import practice as practice_mod
+                                    fn = practice_mod.practice
 
-                            async def _run_game():
-                                remaining = min(195.0, max(5.0, self.deadline - time.time()))
-                                coro = fn(cand_dir, out_dir, seed=seed, seat=seat, seats=self.seats_count)
-                                return await asyncio.wait_for(coro, timeout=remaining)
+                                async def _run_game():
+                                    rem = self.deadline - time.time()
+                                    if rem <= 0.1:
+                                        raise TimeoutError("deadline passed")
+                                    timeout = min(195.0, rem)
+                                    loop = asyncio.get_running_loop()
+                                    timed_out = False
+                                    with self._active_lock:
+                                        if self._closed:
+                                            raise asyncio.CancelledError()
+                                        task = asyncio.create_task(
+                                            fn(cand_dir, out_dir, seed=seed, seat=seat, seats=self.seats_count)
+                                        )
+                                        self._active_loop = loop
+                                        self._active_task = task
 
-                            res = asyncio.run(_run_game())
-                            public_log = []
-                            result_path = out_dir / "result.json"
-                            if result_path.is_file():
-                                result_obj = read(result_path)
-                                games_map = result_obj.get("games") or {}
-                                if games_map:
-                                    first_game = next(iter(games_map.values()))
-                                    public_log = first_game.get("public_log", [])
-                            elif isinstance(res, dict) and isinstance(res.get("public_log"), list):
-                                public_log = res["public_log"]
+                                    def _on_timeout():
+                                        nonlocal timed_out
+                                        if not task.done() and task.cancelling() == 0:
+                                            timed_out = True
+                                            task.cancel()
 
-                            diagnostics = None
-                            diag_path = out_dir / "diagnostics.json"
-                            if diag_path.is_file():
-                                diagnostics = read(diag_path)
-                            elif isinstance(res, dict) and "diagnostics" in res:
-                                diagnostics = res["diagnostics"]
+                                    timeout_handle = loop.call_later(timeout, _on_timeout)
+                                    try:
+                                        try:
+                                            return await task
+                                        except asyncio.CancelledError:
+                                            cur = asyncio.current_task()
+                                            if timed_out and (cur is None or cur.cancelling() == 0):
+                                                raise TimeoutError("practice game timed out") from None
+                                            raise
+                                    finally:
+                                        timeout_handle.cancel()
+                                        with self._active_lock:
+                                            self._active_loop = None
+                                            self._active_task = None
+                                            self._cancelled_tasks.discard(task)
 
-                            actions = res.get("actions", {}) if isinstance(res, dict) else {}
-                            return 200, {
-                                "ok": True,
-                                "seed": seed,
-                                "seat": seat,
-                                "seats_count": self.seats_count,
-                                "winner": res.get("winner") if isinstance(res, dict) else None,
-                                "turn": res.get("turn") if isinstance(res, dict) else None,
-                                "steps": res.get("steps") if isinstance(res, dict) else None,
-                                "actions": dict(actions) if isinstance(actions, dict) else {},
-                                "public_log": public_log,
-                                "diagnostics": diagnostics,
-                            }
+                                res = asyncio.run(_run_game())
+                                public_log = []
+                                result_path = out_dir / "result.json"
+                                if result_path.is_file():
+                                    result_obj = read(result_path)
+                                    games_map = result_obj.get("games") or {}
+                                    if games_map:
+                                        first_game = next(iter(games_map.values()))
+                                        public_log = first_game.get("public_log", [])
+                                elif isinstance(res, dict) and isinstance(res.get("public_log"), list):
+                                    public_log = res["public_log"]
+
+                                diagnostics = None
+                                diag_path = out_dir / "diagnostics.json"
+                                if diag_path.is_file():
+                                    diagnostics = read(diag_path)
+                                elif isinstance(res, dict) and "diagnostics" in res:
+                                    diagnostics = res["diagnostics"]
+
+                                actions = res.get("actions", {}) if isinstance(res, dict) else {}
+                                return 200, {
+                                    "ok": True,
+                                    "seed": seed,
+                                    "seat": seat,
+                                    "seats_count": self.seats_count,
+                                    "winner": res.get("winner") if isinstance(res, dict) else None,
+                                    "turn": res.get("turn") if isinstance(res, dict) else None,
+                                    "steps": res.get("steps") if isinstance(res, dict) else None,
+                                    "actions": dict(actions) if isinstance(actions, dict) else {},
+                                    "public_log": public_log,
+                                    "diagnostics": diagnostics,
+                                }
+                    finally:
+                        with self._active_lock:
+                            self._practice_threads.discard(cur_thread)
                 finally:
                     with self._queue_lock:
                         self._practice_waiting -= 1
+        except asyncio.CancelledError:
+            return 503, {"ok": False, "error": "development window closed"}
         except (ValueError, TypeError, KeyError, SyntaxError) as exc:
             return 400, {"ok": False, "error": _scrub_error(exc, (self.home, self.stage_dir))}
         except TimeoutError:
@@ -1260,17 +1418,23 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                 return True
 
         def submit_from_stage(*, preserve_valid_on_error: bool = False):
+            cand = None
             try:
                 pkg_bytes = package(stage_dir)
-                db_path = home / "season.sqlite"
-                with _db_lock(db_path):
-                    ans = main(
-                        ["--db", str(db_path), "submit", str(number), player, str(stage_dir)],
-                        errors=True,
-                    )
+                snapshot = json.loads(pkg_bytes)
+                with tempfile.TemporaryDirectory(prefix="ca-stage-sub-") as tmp:
+                    cand = Path(tmp)
+                    pkg_bytes, _, _ = _stage_payload_into(snapshot, cand)
+                    _compile_all_python(cand / "bot")
+                    db_path = home / "season.sqlite"
+                    with _db_lock(db_path):
+                        ans = main(
+                            ["--db", str(db_path), "submit", str(number), player, str(cand)],
+                            errors=True,
+                        )
                 broker.record_submission(ans, pkg_bytes)
             except (ValueError, TypeError, KeyError, SyntaxError, OSError, sqlite3.Error) as exc:
-                ans = {"error": _scrub_error(exc, (home, stage_dir))}
+                ans = {"error": _scrub_error(exc, (home, stage_dir, cand))}
                 if preserve_valid_on_error:
                     return ans
                 broker.record_error(ans["error"])

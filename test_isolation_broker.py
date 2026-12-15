@@ -16,6 +16,7 @@ from unittest.mock import patch
 from arena import ROOT, encode, package, read
 from harness import (
     ContestantBroker,
+    TASK,
     _make_ephemeral_dir,
     _rmtree_retry,
     _sync_back,
@@ -109,7 +110,8 @@ Path("NOTES.md").write_text("round 1 notes\\n", encoding="utf-8")
 Path("drafts").mkdir(exist_ok=True)
 Path("drafts/idea.txt").write_text("elfball idea", encoding="utf-8")
 Path("bot/helper.py").write_text("VALUE = 42\\n", encoding="utf-8")
-Path("huge_junk.bin").write_bytes(b"X" * (5 * 1024 * 1024))
+Path("bot/table.bin").write_bytes(b"T" * (5 * 1024 * 1024))
+Path("huge_junk.bin").write_bytes(b"X" * (9 * 1024 * 1024))
 Path("TASK.md").write_text("TAMPERED", encoding="utf-8")
 subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
 """
@@ -165,10 +167,13 @@ subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
             self.assertNotIn(str(home).lower(), info["window_text"].lower())
             self.assertFalse((persistent / "window.json").exists())
 
-            # Contestant files synced back; oversized junk and platform tamper rejected.
+            # Contestant files synced back (including valid 5 MiB bot/ asset <= 8 MiB arena.LIMIT);
+            # oversized (>8 MiB) junk and platform tamper rejected.
             self.assertEqual((persistent / "NOTES.md").read_text(encoding="utf-8"), "round 1 notes\n")
             self.assertEqual((persistent / "drafts/idea.txt").read_text(encoding="utf-8"), "elfball idea")
             self.assertEqual((persistent / "bot/helper.py").read_text(encoding="utf-8"), "VALUE = 42\n")
+            self.assertTrue((persistent / "bot/table.bin").is_file())
+            self.assertEqual((persistent / "bot/table.bin").stat().st_size, 5 * 1024 * 1024)
             self.assertEqual(read(persistent / "receipt-1.json"), result["last"])
             self.assertFalse((persistent / "huge_junk.bin").exists())
             self.assertNotEqual((persistent / "TASK.md").read_text(encoding="utf-8"), "TAMPERED")
@@ -178,11 +183,12 @@ subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
                 home,
                 window,
                 player,
-                [sys.executable, "-c", "from pathlib import Path; Path('bot/helper.py').unlink()"],
+                [sys.executable, "-c", "from pathlib import Path; Path('bot/helper.py').unlink(); Path('bot/table.bin').unlink()"],
                 seats_count=2,
             )
             self.assertEqual(del_result["returncode"], 0)
             self.assertFalse((persistent / "bot/helper.py").exists())
+            self.assertFalse((persistent / "bot/table.bin").exists())
 
     def test_sync_back_skips_windows_junction_or_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -494,6 +500,284 @@ subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
             self.assertEqual(cli(home, "status", 1)["entries"][p_a], res_corrupt["last"]["sha256"])
             self.assertEqual(read(dir_a / "receipt-1.json")["sha256"], res_corrupt["last"]["sha256"])
 
+            # Case 4: Valid submission already accepted, then SyntaxError in bot/helper.py + hang ->
+            # submit_from_stage compiles all bot/*.py and preserves prior valid entry!
+            valid_sha = res_corrupt["last"]["sha256"]
+            w_bad_helper = dict(window, deadline_unix=time.time() + 2.2)
+            submit_then_bad_helper = (
+                "import subprocess, sys, time; from pathlib import Path; "
+                "Path('deck.json').write_bytes(Path('frozen').parent.joinpath('deck.json').read_bytes()) if False else None; "
+                "Path('bot/helper.py').write_text('OK = 1\\n', encoding='utf-8'); "
+                "subprocess.run([sys.executable, 'arena_cli.py', 'submit'], check=True); "
+                "Path('bot/helper.py').write_text('def broken(:\\n', encoding='utf-8'); "
+                "time.sleep(20)"
+            )
+            # Restore valid starter deck.json on disk before Case 4 (Case 3 broke deck.json in stage).
+            (dir_a / "deck.json").write_bytes((ROOT / "starter/deck.json").read_bytes())
+            res_helper = await develop(
+                home,
+                w_bad_helper,
+                p_a,
+                [sys.executable, "-c", submit_then_bad_helper],
+                seats_count=2,
+            )
+            self.assertNotEqual(res_helper["returncode"], 0)
+            self.assertIn("sha256", res_helper["last"])
+            self.assertNotEqual(res_helper["last"]["sha256"], valid_sha)
+            self.assertEqual(cli(home, "status", 1)["entries"][p_a], res_helper["last"]["sha256"])
+            self.assertEqual(read(dir_a / "receipt-1.json")["sha256"], res_helper["last"]["sha256"])
+
+    async def test_in_flight_practice_cancelled_before_develop_returns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            p_a = _init_2p_season(home)["players"][0]
+            prepare(home, p_a, 1, [], seats_count=2)
+            window = cli(home, "open")
+            window["seats_count"] = 2
+
+            # Subtest A: Client fires POST /practice and exits 0.25s later ->
+            # broker.close() must cancel and join the in-flight practice before develop() returns.
+            started = threading.Event()
+            cleaned = threading.Event()
+
+            async def slow_practice(cand_dir, out_dir, seed=42, seat=0, seats=2):
+                started.set()
+                try:
+                    await asyncio.sleep(30)
+                finally:
+                    cleaned.set()
+
+            fire_and_exit = """import base64, json, threading, time, urllib.request
+from pathlib import Path
+win = json.loads(Path("window.json").read_text(encoding="utf-8"))
+payload = {
+    "deck": json.loads(Path("deck.json").read_text(encoding="utf-8")),
+    "files": {
+        "main.py": base64.b64encode(Path("bot/main.py").read_bytes()).decode("ascii"),
+        "sdk.py": base64.b64encode(Path("bot/sdk.py").read_bytes()).decode("ascii"),
+    },
+    "seed": 42,
+    "seat": 0,
+}
+def send():
+    req = urllib.request.Request(
+        win["broker_url"] + "/practice",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Authorization": "Bearer " + win["broker_token"], "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30).read()
+    except Exception:
+        pass
+t = threading.Thread(target=send, daemon=True)
+t.start()
+time.sleep(0.35)
+"""
+            res_early = await develop(
+                home,
+                window,
+                p_a,
+                [sys.executable, "-c", fire_and_exit],
+                seats_count=2,
+                practice_fn=slow_practice,
+            )
+            self.assertTrue(started.is_set(), "practice_fn should have started before early exit")
+            self.assertTrue(cleaned.is_set(), "in-flight practice MUST be cancelled and cleaned up before develop() returns")
+            self.assertLess(res_early["elapsed"], 5.0)
+
+            # Subtest B: Client fires POST /practice ~0.8s before deadline and hangs ->
+            # practice timeout clamps strictly to deadline (no +5s overhang) and cleans up before develop() returns.
+            started_b = threading.Event()
+            cleaned_b = threading.Event()
+
+            async def slow_practice_b(cand_dir, out_dir, seed=42, seat=0, seats=2):
+                started_b.set()
+                try:
+                    await asyncio.sleep(30)
+                finally:
+                    cleaned_b.set()
+
+            fire_and_hang = fire_and_exit.replace("time.sleep(0.35)", "time.sleep(20)")
+            w_short = dict(window, deadline_unix=time.time() + 1.2)
+            t0 = time.time()
+            await develop(
+                home,
+                w_short,
+                p_a,
+                [sys.executable, "-c", fire_and_hang],
+                seats_count=2,
+                practice_fn=slow_practice_b,
+            )
+            wall = time.time() - t0
+            self.assertTrue(started_b.is_set(), "practice_fn should have started before deadline")
+            self.assertTrue(cleaned_b.is_set(), "in-flight practice MUST be cancelled before develop() returns on deadline")
+            self.assertLess(wall, 4.5, f"develop() hung past deadline ({wall:.2f}s)")
+
+    def test_broker_close_cancels_active_practice_task_at_most_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            p_a = _init_2p_season(home)["players"][0]
+            dir_a = prepare(home, p_a, 1, [], seats_count=2)
+            window = cli(home, "open")
+            stage_a = home / "stage-a"
+            stage_a.mkdir()
+
+            def _run_case(*, deadline: float, wait_for_cleanup_entry: bool, stay_past_deadline: bool):
+                started = threading.Event()
+                cleanup_entered = threading.Event()
+                cancel_count = 0
+                cleanup_completed = False
+
+                async def slow_cleanup_practice(cand_dir, out_dir, seed=42, seat=0, seats=2):
+                    nonlocal cancel_count, cleanup_completed
+                    started.set()
+                    try:
+                        await asyncio.sleep(30)
+                    finally:
+                        cleanup_entered.set()
+                        try:
+                            sleep_sec = 0.25
+                            if stay_past_deadline:
+                                sleep_sec = max(0.25, deadline - time.time() + 0.15)
+                            await asyncio.sleep(sleep_sec)
+                            cleanup_completed = True
+                        finally:
+                            task = asyncio.current_task()
+                            if task is not None:
+                                cancel_count = task.cancelling()
+
+                broker = ContestantBroker(
+                    home,
+                    1,
+                    p_a,
+                    2,
+                    deadline,
+                    stage_a,
+                    dir_a,
+                    practice_fn=slow_cleanup_practice,
+                ).start()
+                response = []
+
+                def send_practice():
+                    try:
+                        response.append(
+                            _http_json(
+                                broker.url + "/practice",
+                                method="POST",
+                                headers={"Authorization": f"Bearer {broker.token}"},
+                                payload={**_starter_payload(), "seed": 7, "seat": 0},
+                                timeout=15,
+                            )
+                        )
+                    except Exception as exc:
+                        response.append((None, str(exc)))
+
+                req_thread = threading.Thread(target=send_practice, daemon=True)
+                req_thread.start()
+                try:
+                    self.assertTrue(started.wait(timeout=5), "practice_fn did not start in time")
+                    if wait_for_cleanup_entry:
+                        # Wait until deadline timeout triggers cancellation and task enters finally:,
+                        # then call broker.close() during its 0.25s async cleanup.
+                        self.assertTrue(cleanup_entered.wait(timeout=5), "deadline timeout did not enter finally: in time")
+                    broker.close()
+                finally:
+                    broker.close()
+                    req_thread.join(timeout=5)
+                return cancel_count, cleanup_completed
+
+            # Case 1: Repeated broker.close() with ample deadline cancels active task once.
+            cancel_count, cleanup_completed = _run_case(
+                deadline=window["deadline_unix"],
+                wait_for_cleanup_entry=False,
+                stay_past_deadline=False,
+            )
+            self.assertEqual(cancel_count, 1, f"expected active practice task to be cancelled exactly once, got {cancel_count}")
+            self.assertTrue(cleanup_completed, "finally: async cleanup was interrupted by a duplicate cancellation")
+
+            # Case 2: Deadline timeout triggers cancellation first, then broker.close() overlaps during 0.25s finally:.
+            cancel_count, cleanup_completed = _run_case(
+                deadline=time.time() + 0.7,
+                wait_for_cleanup_entry=True,
+                stay_past_deadline=False,
+            )
+            self.assertEqual(cancel_count, 1, f"deadline-then-close overlap cancelled task {cancel_count} times")
+            self.assertTrue(cleanup_completed, "deadline-then-close overlap interrupted finally: async cleanup")
+
+            # Case 3: broker.close() cancels first right before deadline, then deadline expires during finally:.
+            cancel_count, cleanup_completed = _run_case(
+                deadline=time.time() + 0.7,
+                wait_for_cleanup_entry=False,
+                stay_past_deadline=True,
+            )
+            self.assertEqual(cancel_count, 1, f"close-then-deadline overlap cancelled task {cancel_count} times")
+            self.assertTrue(cleanup_completed, "close-then-deadline overlap interrupted finally: async cleanup")
+
+    async def test_submit_from_stage_uses_immutable_snapshot(self):
+        import hashlib
+        import sqlite3
+        import harness as harness_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            p_a = _init_2p_season(home)["players"][0]
+            prepare(home, p_a, 1, [], seats_count=2)
+            window = cli(home, "open")
+            window["seats_count"] = 2
+
+            cwd_file = home / "stage_cwd.txt"
+            orig_compile = harness_mod._compile_all_python
+            compiled_dirs = []
+
+            def mutate_stage_after_snapshot(bot_dir):
+                compiled_dirs.append(bot_dir)
+                orig_compile(bot_dir)
+                stage_path = Path(cwd_file.read_text(encoding="utf-8"))
+                # Mutate live stage_dir AFTER package(stage_dir) snapshot and BEFORE arena.py submit.
+                (stage_path / "bot/main.py").write_text("def broken_after_snapshot(:\n", encoding="utf-8")
+
+            client_code = f"""import sys, time
+from pathlib import Path
+Path({str(cwd_file)!r}).write_text(str(Path.cwd().resolve()), encoding="utf-8")
+orig = Path("bot/main.py").read_text(encoding="utf-8")
+Path("bot/main.py").write_text(orig + "\\n# atomic snapshot marker\\n", encoding="utf-8")
+Path("SUBMIT-1").touch()
+for _ in range(100):
+    if Path("receipt-1.json").is_file():
+        break
+    time.sleep(0.05)
+sys.exit(2)
+"""
+            with patch.object(harness_mod, "_compile_all_python", side_effect=mutate_stage_after_snapshot):
+                res = await develop(
+                    home,
+                    window,
+                    p_a,
+                    [sys.executable, "-c", client_code],
+                    seats_count=2,
+                )
+
+            self.assertIn("sha256", res["last"])
+            self.assertEqual(len(compiled_dirs), 1)
+            stage_path = Path(cwd_file.read_text(encoding="utf-8")).resolve()
+            self.assertNotEqual(compiled_dirs[0].resolve(), (stage_path / "bot").resolve())
+            self.assertIn("ca-stage-sub-", compiled_dirs[0].parent.name)
+            self.assertEqual(cli(home, "status", 1)["entries"][p_a], res["last"]["sha256"])
+
+            conn = sqlite3.connect(home / "season.sqlite")
+            try:
+                blob = conn.execute(
+                    "SELECT payload FROM entries WHERE round=1 AND player=? ORDER BY id DESC LIMIT 1",
+                    (p_a,),
+                ).fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(hashlib.sha256(blob).hexdigest(), res["last"]["sha256"])
+            stored_main = base64.b64decode(json.loads(blob)["files"]["main.py"]).decode("utf-8")
+            self.assertIn("# atomic snapshot marker", stored_main)
+            self.assertNotIn("broken_after_snapshot", stored_main)
+
     @unittest.skipUnless(ENGINE.exists(), "build Rust engine first")
     async def test_arena_cli_real_practice_fault_diagnostics_and_submit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -641,6 +925,306 @@ Path({str(out_log)!r}).write_text(json.dumps({{
             self.assertIn("session-title-llm", patch_a)
             # Secret value must NEVER be written into cordis.patch.yml.
             self.assertNotIn("secret-alpha-123", patch_a)
+
+    def test_command_argv_for_all_four_clients(self):
+        exe = sys.executable
+
+        # 1. dsh
+        prefix, flags = command({"client": "dsh", "executable": exe})
+        self.assertEqual(prefix, [exe])
+        self.assertEqual(
+            flags,
+            ["--profile", "headless", "--permission-mode", "workspace-write", "--approval-policy", "never", "--json", TASK],
+        )
+        _, flags_dsh_custom = command({
+            "client": "dsh",
+            "executable": exe,
+            "profile": "fast",
+            "json": False,
+            "model": "deepseek-v3.2",
+        })
+        self.assertEqual(
+            flags_dsh_custom,
+            ["--profile", "fast", "--permission-mode", "workspace-write", "--approval-policy", "never", TASK],
+        )
+
+        # 2. agy
+        prefix, flags = command({"client": "agy", "executable": exe})
+        self.assertEqual(prefix, [exe])
+        self.assertEqual(
+            flags,
+            ["--sandbox", "--dangerously-skip-permissions", "--disable-slash-commands", "-p", TASK],
+        )
+        _, flags_agy_model = command({"client": "agy", "executable": exe, "model": "gemini-4-neon-low"})
+        self.assertEqual(
+            flags_agy_model,
+            ["--model", "gemini-4-neon-low", "--sandbox", "--dangerously-skip-permissions", "--disable-slash-commands", "-p", TASK],
+        )
+
+        # 3. claude
+        prefix, flags = command({"client": "claude", "executable": exe})
+        self.assertEqual(prefix, [exe])
+        self.assertEqual(
+            flags,
+            [
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Bash,Read,Edit,Write,Glob,Grep",
+                "--no-session-persistence",
+                "--safe-mode",
+                "-p",
+                TASK,
+            ],
+        )
+        _, flags_claude_model = command({"client": "claude", "executable": exe, "model": "claude-sonnet-4-6"})
+        self.assertEqual(
+            flags_claude_model,
+            [
+                "--model",
+                "claude-sonnet-4-6",
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Bash,Read,Edit,Write,Glob,Grep",
+                "--no-session-persistence",
+                "--safe-mode",
+                "-p",
+                TASK,
+            ],
+        )
+
+        # 4. codex
+        expected_codex_base = [
+            "exec",
+            "--ignore-user-config",
+            "--ephemeral",
+            "--ignore-rules",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "workspace-write",
+            "-c",
+            'approval_policy="never"',
+            *(["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []),
+        ]
+        prefix, flags = command({"client": "codex", "executable": exe})
+        self.assertEqual(prefix, [exe])
+        self.assertEqual(flags, [*expected_codex_base, TASK])
+        _, flags_codex_model = command({"client": "codex", "executable": exe, "model": "gpt-5.4"})
+        self.assertEqual(flags_codex_model, [*expected_codex_base, "--model", "gpt-5.4", TASK])
+        if os.name == "nt":
+            self.assertEqual(flags[-3:-1], ["-c", 'windows.sandbox="unelevated"'])
+            self.assertEqual(flags_codex_model[-5:-1], ["-c", 'windows.sandbox="unelevated"', "--model", "gpt-5.4"])
+
+    def test_build_client_env_all_four_clients_env_file_and_isolation(self):
+        cleared = {
+            "CODEX_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "CODEX_HOME",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_GIT_BASH_PATH",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "DEEPSEEK_BASE_URL",
+            "DEEPSEEK_MODEL",
+            "DS_RELAY_KEY",
+            "DS_RELAY_URL",
+            "CUSTOM_CODEX_KEY",
+            "CUSTOM_OPENAI_URL",
+            "CUSTOM_CLAUDE_KEY",
+            "CUSTOM_ANTHROPIC_URL",
+            "CUSTOM_GEMINI_KEY",
+        }
+        clean_env = {k: v for k, v in os.environ.items() if k.upper() not in cleared}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env_file = tmp_path / "clients.env"
+            env_file.write_text(
+                "\n".join([
+                    "CODEX_API_KEY=codex-from-file",
+                    "OPENAI_API_KEY=openai-from-file",
+                    "OPENAI_BASE_URL=https://openai.envfile.test/v1",
+                    "CUSTOM_CODEX_KEY=custom-codex-999",
+                    "CUSTOM_OPENAI_URL=https://custom-openai.test/v1",
+                    "ANTHROPIC_API_KEY=anthropic-from-file",
+                    "ANTHROPIC_BASE_URL=https://anthropic.envfile.test",
+                    "ANTHROPIC_AUTH_TOKEN=auth-tok-from-file",
+                    "CLAUDE_CODE_GIT_BASH_PATH=C:\\CustomGit\\bin\\bash.exe",
+                    "CUSTOM_CLAUDE_KEY=custom-claude-888",
+                    "CUSTOM_ANTHROPIC_URL=https://custom-anthropic.test",
+                    "GEMINI_API_KEY=gemini-from-file",
+                    "GOOGLE_API_KEY=google-from-file",
+                    "CUSTOM_GEMINI_KEY=custom-gemini-777",
+                    "DS_RELAY_KEY=ds-relay-secret",
+                    "DS_RELAY_URL=https://ds.envfile.test/v1",
+                    "DEEPSEEK_MODEL=deepseek-from-env-file",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            auth_only_file = tmp_path / "claude-auth-only.env"
+            auth_only_file.write_text(
+                "ANTHROPIC_AUTH_TOKEN=bearer-only-tok\nCLAUDE_CODE_GIT_BASH_PATH=C:\\CustomGit\\bin\\bash.exe\n",
+                encoding="utf-8",
+            )
+
+            def _rt(tag: str):
+                rt = tmp_path / f"rt-{tag}"
+                st = rt / "tmp"
+                st.mkdir(parents=True, exist_ok=True)
+                return st, rt
+
+            with patch.dict(os.environ, clean_env, clear=True):
+                # 1. dsh: resolves DEEPSEEK_MODEL from env_file in _render_dsh_patch_yaml()
+                st, rt = _rt("dsh")
+                env_dsh = build_client_env(st, rt, spec={
+                    "client": "dsh",
+                    "api_key_env": "DS_RELAY_KEY",
+                    "base_url_env": "DS_RELAY_URL",
+                    "env_file": str(env_file),
+                })
+                self.assertEqual(env_dsh["DS_RELAY_KEY"], "ds-relay-secret")
+                self.assertNotIn("CODEX_API_KEY", env_dsh)
+                self.assertNotIn("ANTHROPIC_API_KEY", env_dsh)
+                self.assertNotIn("GEMINI_API_KEY", env_dsh)
+                patch_yml = (Path(env_dsh["DSH_HOME"]) / "cordis.patch.yml").read_text(encoding="utf-8")
+                self.assertIn("https://ds.envfile.test/v1", patch_yml)
+                self.assertIn("deepseek-from-env-file", patch_yml)
+                self.assertNotIn("ds-relay-secret", patch_yml)
+
+                # 2. codex: direct env_file allowlist (including CODEX_API_KEY)
+                st, rt = _rt("codex-direct")
+                env_codex = build_client_env(st, rt, spec={"client": "codex", "env_file": str(env_file)})
+                self.assertEqual(env_codex["CODEX_API_KEY"], "codex-from-file")
+                self.assertEqual(env_codex["OPENAI_API_KEY"], "openai-from-file")
+                self.assertEqual(env_codex["OPENAI_BASE_URL"], "https://openai.envfile.test/v1")
+                self.assertNotIn("ANTHROPIC_API_KEY", env_codex)
+                self.assertNotIn("GEMINI_API_KEY", env_codex)
+                self.assertNotIn("CLAUDE_CODE_GIT_BASH_PATH", env_codex)
+
+                # 3. codex: custom api_key_env mirrors to CODEX_API_KEY + OPENAI_API_KEY; base_url_env & base_url override
+                st, rt = _rt("codex-custom")
+                env_codex_custom = build_client_env(st, rt, spec={
+                    "client": "codex",
+                    "api_key_env": "CUSTOM_CODEX_KEY",
+                    "base_url_env": "CUSTOM_OPENAI_URL",
+                    "env_file": str(env_file),
+                })
+                self.assertEqual(env_codex_custom["CUSTOM_CODEX_KEY"], "custom-codex-999")
+                self.assertEqual(env_codex_custom["CODEX_API_KEY"], "custom-codex-999")
+                self.assertEqual(env_codex_custom["OPENAI_API_KEY"], "custom-codex-999")
+                self.assertEqual(env_codex_custom["OPENAI_BASE_URL"], "https://custom-openai.test/v1")
+
+                env_codex_explicit_url = build_client_env(st, rt, spec={
+                    "client": "codex",
+                    "base_url": "https://explicit-openai.test/v1",
+                    "base_url_env": "CUSTOM_OPENAI_URL",
+                    "env_file": str(env_file),
+                })
+                self.assertEqual(env_codex_explicit_url["OPENAI_BASE_URL"], "https://explicit-openai.test/v1")
+
+                # 4. claude: direct env_file allowlist (including CLAUDE_CODE_GIT_BASH_PATH)
+                st, rt = _rt("claude-direct")
+                env_claude = build_client_env(st, rt, spec={"client": "claude", "env_file": str(env_file)})
+                self.assertEqual(env_claude["ANTHROPIC_API_KEY"], "anthropic-from-file")
+                self.assertEqual(env_claude["ANTHROPIC_BASE_URL"], "https://anthropic.envfile.test")
+                self.assertEqual(env_claude["CLAUDE_CODE_GIT_BASH_PATH"], r"C:\CustomGit\bin\bash.exe")
+                self.assertNotIn("CODEX_API_KEY", env_claude)
+                self.assertNotIn("OPENAI_API_KEY", env_claude)
+                self.assertNotIn("GEMINI_API_KEY", env_claude)
+
+                # 5. claude: custom api_key_env mirrors into ANTHROPIC_API_KEY + base_url_env
+                st, rt = _rt("claude-custom")
+                env_claude_custom = build_client_env(st, rt, spec={
+                    "client": "claude",
+                    "api_key_env": "CUSTOM_CLAUDE_KEY",
+                    "base_url_env": "CUSTOM_ANTHROPIC_URL",
+                    "env_file": str(env_file),
+                })
+                self.assertEqual(env_claude_custom["CUSTOM_CLAUDE_KEY"], "custom-claude-888")
+                self.assertEqual(env_claude_custom["ANTHROPIC_API_KEY"], "custom-claude-888")
+                self.assertEqual(env_claude_custom["ANTHROPIC_BASE_URL"], "https://custom-anthropic.test")
+
+                # 6. claude: api_key_env == ANTHROPIC_AUTH_TOKEN does NOT mirror into ANTHROPIC_API_KEY
+                st, rt = _rt("claude-auth-tok")
+                env_claude_tok = build_client_env(st, rt, spec={
+                    "client": "claude",
+                    "api_key_env": "ANTHROPIC_AUTH_TOKEN",
+                    "env_file": str(auth_only_file),
+                })
+                self.assertEqual(env_claude_tok["ANTHROPIC_AUTH_TOKEN"], "bearer-only-tok")
+                self.assertNotIn("ANTHROPIC_API_KEY", env_claude_tok)
+
+                # 7. agy: direct env_file allowlist + custom api_key_env mirrors into GEMINI_API_KEY
+                st, rt = _rt("agy-direct")
+                env_agy = build_client_env(st, rt, spec={"client": "agy", "env_file": str(env_file)})
+                self.assertEqual(env_agy["GEMINI_API_KEY"], "gemini-from-file")
+                self.assertEqual(env_agy["GOOGLE_API_KEY"], "google-from-file")
+                self.assertNotIn("CODEX_API_KEY", env_agy)
+                self.assertNotIn("ANTHROPIC_API_KEY", env_agy)
+
+                st, rt = _rt("agy-custom")
+                env_agy_custom = build_client_env(st, rt, spec={
+                    "client": "agy",
+                    "api_key_env": "CUSTOM_GEMINI_KEY",
+                    "env_file": str(env_file),
+                })
+                self.assertEqual(env_agy_custom["CUSTOM_GEMINI_KEY"], "custom-gemini-777")
+                self.assertEqual(env_agy_custom["GEMINI_API_KEY"], "custom-gemini-777")
+
+    @unittest.skipUnless(os.name == "nt", "Windows Git Bash discovery only")
+    def test_claude_windows_git_bash_auto_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_git_root = tmp_path / "PortableGit"
+            (fake_git_root / "cmd").mkdir(parents=True)
+            (fake_git_root / "bin").mkdir(parents=True)
+            fake_git = fake_git_root / "cmd" / "git.exe"
+            fake_bash = fake_git_root / "bin" / "bash.exe"
+            fake_git.write_bytes(b"")
+            fake_bash.write_bytes(b"")
+
+            rt = tmp_path / "rt"
+            st = rt / "tmp"
+            st.mkdir(parents=True)
+
+            clean_env = {k: v for k, v in os.environ.items() if k.upper() != "CLAUDE_CODE_GIT_BASH_PATH"}
+            seen_which: list[str] = []
+
+            def fake_which(name: str):
+                seen_which.append(name)
+                return str(fake_git) if name == "git.exe" else None
+
+            # Case 1: unset -> auto-discovers via git.exe -> ../bin/bash.exe, never calling which("bash.exe").
+            with patch.dict(os.environ, clean_env, clear=True), patch("harness.shutil.which", side_effect=fake_which):
+                env = build_client_env(st, rt, spec={"client": "claude"})
+            self.assertEqual(Path(env["CLAUDE_CODE_GIT_BASH_PATH"]).resolve(), fake_bash.resolve())
+            self.assertEqual(seen_which, ["git.exe"])
+
+            # Case 2: already set in os.environ -> preserved without calling shutil.which.
+            seen_which.clear()
+            preset = r"C:\PresetGit\bin\bash.exe"
+            with patch.dict(os.environ, {**clean_env, "CLAUDE_CODE_GIT_BASH_PATH": preset}, clear=True), \
+                    patch("harness.shutil.which", side_effect=fake_which):
+                env_preset = build_client_env(st, rt, spec={"client": "claude"})
+            self.assertEqual(env_preset["CLAUDE_CODE_GIT_BASH_PATH"], preset)
+            self.assertEqual(seen_which, [])
+
+            # Case 3: git.exe not on PATH -> falls back to C:\Program Files\Git\bin\bash.exe if present.
+            default_git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+            with patch.dict(os.environ, clean_env, clear=True), patch("harness.shutil.which", return_value=None):
+                env_fallback = build_client_env(st, rt, spec={"client": "claude"})
+            if default_git_bash.is_file():
+                self.assertEqual(env_fallback.get("CLAUDE_CODE_GIT_BASH_PATH"), str(default_git_bash))
+            else:
+                self.assertNotIn("CLAUDE_CODE_GIT_BASH_PATH", env_fallback)
 
     def test_prepare_preserves_bot_edits_and_extracts_frozen_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:

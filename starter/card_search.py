@@ -123,12 +123,20 @@ def _compile_matcher(pattern: str) -> re.Pattern[str]:
         return re.compile(re.escape(pattern), re.IGNORECASE)
 
 
-def _matches_type(card_types: str, type_query: str) -> bool:
+def _compile_type_matcher(type_query: str):
     if re.search(r"[|^$()\[\]\\*+?{}]", type_query):
-        return bool(_compile_matcher(type_query).search(card_types))
-    haystack = card_types.lower()
-    tokens = [tok.lower() for tok in type_query.split() if tok]
-    return all(re.search(rf"(?<![a-z0-9-]){re.escape(tok)}(?![a-z0-9-])", haystack) for tok in tokens)
+        pat = _compile_matcher(type_query)
+        return lambda card_types: bool(pat.search(card_types))
+    token_pats = [
+        re.compile(rf"(?<![a-z0-9-]){re.escape(tok.lower())}(?![a-z0-9-])")
+        for tok in type_query.split()
+        if tok
+    ]
+    return lambda card_types: all(p.search(card_types.lower()) for p in token_pats)
+
+
+def _matches_type(card_types: str, type_query: str) -> bool:
+    return _compile_type_matcher(type_query)(card_types)
 
 
 def _is_partner_capable(card: dict) -> bool:
@@ -157,34 +165,47 @@ def _can_pair_with(name_a: str, card_a: dict, name_b: str, card_b: dict) -> bool
     return False
 
 
-def _partner_filter_matches(
-    name: str,
-    card: dict,
-    partner_spec: str | None,
-    cards: dict[str, dict],
-) -> bool:
+def _lookup_canonical_name(query: str, cards: dict[str, dict]) -> str | None:
+    """Fast O(N) single-pass lookup (exact, case-insensitive, or folded) without fuzzy suggestions."""
+    if query in cards:
+        return query
+    lower_query = query.strip().lower()
+    if not lower_query:
+        return None
+    for name in cards:
+        if name.lower() == lower_query:
+            return name
+    folded_query = fold_name(query)
+    if folded_query:
+        hits = [name for name in cards if fold_name(name) == folded_query]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def _build_partner_predicate(partner_spec: str | None, cards: dict[str, dict]):
     if partner_spec is None:
-        return bool(card.get("leader"))
+        return lambda _name, card: bool(card.get("leader"))
     spec = partner_spec.strip()
     lower = spec.lower()
     if lower in {"", "any", "true", "1", "yes"}:
-        return _is_partner_capable(card)
+        return lambda _name, card: _is_partner_capable(card)
     if lower == "ordinary":
-        return card.get("partner") == "ordinary"
+        return lambda _name, card: card.get("partner") == "ordinary"
     if lower == "partner":
-        return "partner" in card or "with" in card
+        return lambda _name, card: "partner" in card or "with" in card
     if lower == "with":
-        return "with" in card
+        return lambda _name, card: "with" in card
     if lower in {"background", "choose"}:
-        return bool(card.get("background") or card.get("choose"))
+        return lambda _name, card: bool(card.get("background") or card.get("choose"))
     if lower in {"doctor", "companion"}:
-        return bool(card.get("doctor") or card.get("companion"))
-    target_name = resolve_card_name(spec, cards)[0]
+        return lambda _name, card: bool(card.get("doctor") or card.get("companion"))
+    target_name = _lookup_canonical_name(spec, cards)
     if target_name is not None:
-        return _can_pair_with(target_name, cards[target_name], name, card)
+        target_card = cards[target_name]
+        return lambda name, card: _can_pair_with(target_name, target_card, name, card)
     # Fallback: substring match on partner subtype (e.g. "Friends forever", "Survivors").
-    partner_val = card.get("partner")
-    return isinstance(partner_val, str) and lower in partner_val.lower()
+    return lambda _name, card: isinstance(card.get("partner"), str) and lower in card["partner"].lower()
 
 
 def filter_cards(
@@ -205,13 +226,13 @@ def filter_cards(
     target_ci = parse_color_identity(ci) if ci is not None else None
     text_matchers = [_compile_matcher(t) for t in (texts or [])]
     name_matcher = _compile_matcher(name_query) if name_query else None
-    type_queries = list(types or [])
+    type_matchers = [_compile_type_matcher(q) for q in (types or [])]
+    partner_predicate = _build_partner_predicate(partner, cards) if commanders_only else None
 
     results: list[tuple[str, dict]] = []
     for name, card in cards.items():
-        if commanders_only:
-            if not _partner_filter_matches(name, card, partner, cards):
-                continue
+        if partner_predicate is not None and not partner_predicate(name, card):
+            continue
         if target_ci is not None:
             card_ci = frozenset(card.get("id", ""))
             if exact_ci:
@@ -226,8 +247,10 @@ def filter_cards(
             continue
         if name_matcher is not None and not name_matcher.search(name):
             continue
-        if type_queries and not all(_matches_type(card.get("types", ""), q) for q in type_queries):
-            continue
+        if type_matchers:
+            card_types = card.get("types", "")
+            if not all(m(card_types) for m in type_matchers):
+                continue
         if text_matchers:
             card_text = card.get("text", "")
             if not all(m.search(card_text) for m in text_matchers):
