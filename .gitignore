@@ -1,0 +1,7 @@
+/.cache/
+/engine/target/
+/.arena/
+__pycache__/
+*.py[cod]
+.venv/
+*.sqlite*

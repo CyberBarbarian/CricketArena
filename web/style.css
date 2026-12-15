@@ -1,0 +1,85 @@
+:root{--ink:#123e39;--muted:#58716c;--line:#dce5df;--accent:#0d715e;--mint:#dff4ea;--paper:#fffefa}
+*{box-sizing:border-box}
+body{margin:0;background:#f2f4ee;color:var(--ink);font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+header{color:white;background:var(--ink)}
+header div,main{width:min(1180px,94%);margin:auto}
+header div,.heading,.row,.controls,.games,nav{display:flex;align-items:center;gap:12px}
+header div{height:72px}
+header strong{font-size:22px;letter-spacing:-.6px}
+header span{color:#bbd9ce;border-left:1px solid #62837c;padding-left:14px;font-size:14px}
+button,select,input{font:inherit;max-width:100%;accent-color:var(--accent)}
+button,select{cursor:pointer;background:white;border:1px solid #c6d6cf;color:var(--ink);border-radius:9px;padding:7px 13px;font-size:14px;font-weight:600}
+button:hover,select:hover{background:var(--mint)}
+button:disabled{opacity:.46;cursor:default}
+#refresh{margin-left:auto;color:white;background:#ffffff0e;border-color:#ffffff4a}
+#refresh:hover{background:#ffffff28}
+.heading,.row{justify-content:space-between}
+.heading{margin:36px 0 23px;flex-wrap:wrap}
+small{font-size:12px;letter-spacing:2px;color:var(--accent);font-weight:bold}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(25px,3vw,38px);letter-spacing:-.6px}
+h2{font-size:19px}
+h3{font-size:16px;margin:8px 0 15px}
+label,p,footer,.row>span,th,.cards,.log{font-size:14px;color:var(--muted)}
+p{margin:12px 0}
+select{margin-left:8px;min-width:125px}
+#overview,.grid,.theatre{display:grid;gap:20px;grid-template-columns:minmax(0,1.45fr) minmax(350px,1fr)}
+section,dialog{border:1px solid var(--line);background:var(--paper);border-radius:18px;padding:24px;box-shadow:0 3px 7px #173e3205;min-width:0;color:inherit}
+dialog{width:min(440px,95%)}
+dialog::backdrop{background:#092d28aa}
+.scroll{overflow:auto;margin-top:12px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}
+th,td{text-align:right;height:49px;padding:0 10px}
+th{font-weight:500;height:36px;background:#f4f6f2}
+td{border-top:1px solid var(--line)}
+td:first-child,th:first-child{text-align:center;color:var(--muted)}
+td:nth-child(2),th:nth-child(2){text-align:left}
+td strong{font-size:20px;color:var(--accent)}
+.name{display:inline-flex;align-items:center;gap:9px}
+.name:before{content:"";width:11px;height:11px;flex:none;background:#218478;border-radius:4px}
+.p1:before{background:#e69633}
+.p2:before{background:#8674c9}
+.p3:before{background:#cf6354}
+.entry{border-top:1px solid var(--line);min-height:49px;gap:8px}
+.entry span{margin-left:auto}
+.entry button{padding:4px 10px}
+em{color:var(--accent);background:var(--mint);border-radius:30px;font-size:13px;font-style:normal;padding:4px 12px;font-weight:bold}
+#review{margin-top:20px}
+nav{border-bottom:1px solid var(--line);gap:26px;margin-bottom:20px}
+nav button{border:none;border-radius:0;background:none;font-size:18px;border-bottom:3px solid transparent;color:var(--muted);padding:0 0 13px}
+nav .selected{border-color:var(--accent);color:var(--accent)}
+.games,.controls{flex-wrap:wrap;gap:8px}
+.games .selected,.primary{background:var(--ink);border-color:var(--ink);color:white}
+.primary:hover{background:var(--accent)}
+.controls{padding:14px;margin:16px 0;border-radius:12px;background:#edf2ec}
+#seek{flex:1;min-width:100px;cursor:pointer}
+output{font:14px monospace}
+.theatre{grid-template-columns:minmax(0,2fr) minmax(250px,1fr)}
+.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+article{background:white;padding:17px;border:1px solid var(--line);border-radius:12px}
+article.active{background:#effaf5;border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+article strong{color:#b04336;font-size:20px;white-space:nowrap}
+.cards{display:flex;flex-wrap:wrap;gap:5px;margin-top:12px;max-height:175px;overflow:auto}
+.cards span{padding:4px 8px;background:#faf7ec;color:#53482b;border:1px solid #e4d9bf;border-radius:5px}
+.log,.list,details{overflow:auto;line-height:1.9;max-height:260px}
+.log{font:13px/1.8 Consolas,monospace;padding:12px 16px;background:#f4f6f2;border-radius:10px}
+.current{background:#ffe3af;color:#554216}
+summary{cursor:pointer;color:var(--accent);margin-top:10px}
+footer{text-align:center;padding:28px;font-size:12px}
+@media(max-width:930px){
+  #overview,.theatre{grid-template-columns:1fr}
+  section{padding:18px}
+}
+@media(max-width:600px){
+  header span{display:none}
+  header div{gap:5px}
+  header strong{font-size:18px}
+  .heading{margin:22px 0 16px}
+  .grid{grid-template-columns:1fr}
+  .games button{flex:1 1 45%;padding:6px;font-size:13px}
+  .controls button{flex:1 1 27%;padding:7px 2px}
+  #seek{flex-basis:60%}
+  .entry{font-size:13px}
+  th,td{padding:0 6px}
+  section{padding:14px}
+}

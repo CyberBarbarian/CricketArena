@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CricketArena · 赛季看板</title>
+<link rel="stylesheet" href="style.css">
+<header><div>
+  <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+    <rect x="6" y="6" width="21" height="29" rx="4" transform="rotate(-18 16 20)" fill="#ffc671"/>
+    <g transform="rotate(12 23 20)"><rect x="12" y="4" width="22" height="31" rx="4" fill="#bdeedd" stroke="#123e39" stroke-width="2"/><path d="M23 9Q24 18 31 19Q24 21 23 30Q22 21 15 19Q22 18 23 9" fill="#123e39"/></g>
+  </svg>
+  <strong>CricketArena</strong><span>指挥官联赛</span>
+  <button id="refresh">↻ 刷新数据</button>
+</div></header>
+<main>
+  <div class="heading"><div><small>SEASON / 赛季总览</small><h1 id="title">赛季看板</h1></div>
+    <label id="switch">查看轮次 <select id="round"></select></label>
+  </div>
+  <div id="overview">
+    <section id="ranking"></section>
+    <section id="status"></section>
+  </div>
+  <section id="review" hidden>
+    <nav><button id="replay">对局回放</button><button id="deck">牌表与改动</button></nav>
+    <div id="panel"></div>
+  </section>
+  <footer>CricketArena　/　EDH　·　仅展示公开复盘信息</footer>
+</main>
+<dialog id="upload">
+  <h2 id="recipient"></h2>
+  <p>选择包含 deck.json 和 bot/ 的目录。将提交牌表及 bot/ 内全部文件，跳过 __pycache__。请检查其中没有私密文件。</p>
+  <input id="folder" type="file" webkitdirectory multiple>
+  <p id="feedback" role="status"></p>
+  <div class="row"><button id="cancel">取消</button><button id="send" class="primary">确认提交</button></div>
+</dialog>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</html>

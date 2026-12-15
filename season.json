@@ -1,0 +1,6 @@
+{
+  "players": ["deepseek-dsh", "gemini", "claude-code", "codex"],
+  "initial_minutes": 60,
+  "revision_minutes": 20,
+  "games_per_round": 4
+}

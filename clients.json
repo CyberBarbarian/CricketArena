@@ -1,0 +1,6 @@
+{
+  "deepseek-dsh": {"client": "dsh", "model": null},
+  "gemini": {"client": "agy", "model": null},
+  "claude-code": {"client": "claude", "model": null},
+  "codex": {"client": "codex", "model": null}
+}
