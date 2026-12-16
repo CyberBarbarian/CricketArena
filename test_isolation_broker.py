@@ -926,6 +926,58 @@ Path({str(out_log)!r}).write_text(json.dumps({{
             # Secret value must NEVER be written into cordis.patch.yml.
             self.assertNotIn("secret-alpha-123", patch_a)
 
+    def test_gemini_local_command_and_model(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("harness.CLIENTS", Path(tmp)):
+            local = Path(tmp) / "node_modules"
+            node = local / "node-win-x64/bin/node.exe"
+            cli_path = local / "@google/gemini-cli/bundle/gemini.js"
+            for path in (node, cli_path):
+                path.parent.mkdir(parents=True)
+                path.touch()
+            with patch("harness.shutil.which", return_value=sys.executable):
+                prefix, flags = command({"client": "gemini"})
+            self.assertEqual(prefix, [str(node), str(cli_path)])
+            self.assertEqual(flags, ["--yolo", "-p", TASK])
+            prefix, flags = command({"client": "gemini", "model": "test-model", "executable": sys.executable})
+            self.assertEqual(prefix, [sys.executable])
+            self.assertEqual(flags, ["--model", "test-model", "--yolo", "-p", TASK])
+
+    def test_gemini_seat_settings_and_relay_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / "clients.env"
+            env_file.write_text(
+                "GEMINI_API_KEY=seat-a-key\nGOOGLE_GEMINI_BASE_URL=https://a.test\n"
+                "CUSTOM_KEY=seat-b-key\nCUSTOM_URL=https://b.test\n"
+                "GOOGLE_API_KEY=other-key\nCODEX_API_KEY=other-key\n",
+                encoding="utf-8",
+            )
+            spec = {"client": "gemini", "env_file": str(env_file)}
+            custom = dict(spec, api_key_env="CUSTOM_KEY", base_url_env="CUSTOM_URL")
+            a, b = root / "a", root / "b"
+            host = {"GEMINI_CLI_HOME": "host", "USERPROFILE": "host", "GOOGLE_GEMINI_BASE_URL": "https://host.test"}
+            with patch.dict(os.environ, host, clear=True):
+                env_a = build_client_env(a / "tmp", a, spec)
+                env_b = build_client_env(b / "tmp", b, custom)
+                explicit = build_client_env(b / "tmp", b, dict(custom, base_url="https://explicit.test"))
+            self.assertEqual(env_a["GEMINI_API_KEY"], "seat-a-key")
+            self.assertNotIn("CUSTOM_KEY", env_a)
+            self.assertEqual(env_b["CUSTOM_KEY"], "seat-b-key")
+            self.assertEqual(env_b["GEMINI_API_KEY"], "seat-b-key")
+            self.assertEqual(env_a["GOOGLE_GEMINI_BASE_URL"], "https://a.test")
+            self.assertEqual(env_b["GOOGLE_GEMINI_BASE_URL"], "https://b.test")
+            self.assertEqual(explicit["GOOGLE_GEMINI_BASE_URL"], "https://explicit.test")
+            for seat, env in ((a, env_a), (b, env_b)):
+                self.assertNotIn("GOOGLE_API_KEY", env)
+                self.assertNotIn("CODEX_API_KEY", env)
+                for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "GEMINI_CLI_HOME"):
+                    self.assertTrue(Path(env[key]).is_relative_to(seat))
+                self.assertEqual(env["GEMINI_CLI_TRUST_WORKSPACE"], "true")
+                self.assertEqual(env["GEMINI_CLI_NO_RELAUNCH"], "1")
+                settings = Path(env["GEMINI_CLI_HOME"]) / ".gemini/settings.json"
+                self.assertEqual(json.loads(settings.read_text(encoding="utf-8")),
+                                 {"security": {"auth": {"selectedType": "gemini-api-key"}}})
+
     def test_command_argv_for_all_four_clients(self):
         exe = sys.executable
 

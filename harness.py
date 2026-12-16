@@ -415,7 +415,8 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
     env["TMP"] = str(seat_tmp)
     env["TMPDIR"] = str(seat_tmp)
 
-    if spec is None:
+    client = spec.get("client") if spec is not None else None
+    if spec is None or client == "gemini":
         seat_home = seat_runtime / "home"
         (seat_home / "AppData" / "Roaming").mkdir(parents=True, exist_ok=True)
         (seat_home / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
@@ -423,6 +424,7 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
         env["USERPROFILE"] = str(seat_home)
         env["APPDATA"] = str(seat_home / "AppData" / "Roaming")
         env["LOCALAPPDATA"] = str(seat_home / "AppData" / "Local")
+    if spec is None:
         env["NO_PROXY"] = "127.0.0.1,localhost"
         env["no_proxy"] = "127.0.0.1,localhost"
         return env
@@ -436,11 +438,20 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
     env["NO_PROXY"] = no_proxy
     env["no_proxy"] = no_proxy
 
-    client = spec.get("client")
-    for key in ("USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"):
-        val = os.environ.get(key)
-        if val is not None:
-            env[key] = val
+    if client == "gemini":
+        env["GEMINI_CLI_HOME"] = env["HOME"]
+        env["GEMINI_CLI_TRUST_WORKSPACE"] = "true"
+        env["GEMINI_CLI_NO_RELAUNCH"] = "1"
+        # With a custom base URL the CLI otherwise infers gateway auth.
+        config_dir = seat_home / ".gemini"
+        _mkdir_private(config_dir, parents=True, exist_ok=True)
+        settings = {"security": {"auth": {"selectedType": "gemini-api-key"}}}
+        (config_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    else:
+        for key in ("USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"):
+            val = os.environ.get(key)
+            if val is not None:
+                env[key] = val
 
     if client == "dsh":
         _provision_dsh_home(seat_runtime, spec, env)
@@ -457,6 +468,7 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
             ),
             "codex": ("CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"),
             "agy": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+            "gemini": () if spec.get("api_key_env") else ("GEMINI_API_KEY",),
         }.get(client, ())
         for key in client_env_allow:
             val = _lookup_secret_env(spec, key)
@@ -476,16 +488,22 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
                     env["OPENAI_API_KEY"] = val
                 elif client == "claude" and api_key_env != "ANTHROPIC_AUTH_TOKEN":
                     env["ANTHROPIC_API_KEY"] = val
-                elif client == "agy":
+                elif client in ("agy", "gemini"):
                     env["GEMINI_API_KEY"] = val
         base_url = spec.get("base_url")
-        if not base_url and spec.get("base_url_env"):
-            base_url = _lookup_secret_env(spec, spec["base_url_env"])
+        base_url_env = spec.get("base_url_env")
+        if not base_url and base_url_env:
+            base_url = _lookup_secret_env(spec, base_url_env)
+        elif not base_url and client == "gemini" and spec.get("env_file"):
+            # Never implicitly route a seat key to the organizer's gateway.
+            base_url = _read_env_file_value(spec["env_file"], "GOOGLE_GEMINI_BASE_URL")
         if base_url:
             if client == "codex":
                 env["OPENAI_BASE_URL"] = base_url
             elif client == "claude":
                 env["ANTHROPIC_BASE_URL"] = base_url
+            elif client == "gemini":
+                env["GOOGLE_GEMINI_BASE_URL"] = base_url
 
     # Optional explicit extra env from untracked clients config (never allow organizer path or TEMP override).
     extra = spec.get("env")
@@ -495,6 +513,8 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
             if not isinstance(k, str) or not isinstance(v, str):
                 continue
             if k.upper() in ("TEMP", "TMP", "TMPDIR", "PYTHONPATH", "PYTHONSTARTUP", "DSH_HOME", "DSH_AGENTS_HOME"):
+                continue
+            if client == "gemini" and k.upper() in ("GEMINI_CLI_HOME", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"):
                 continue
             if root_str in v.lower():
                 continue
@@ -524,6 +544,7 @@ def command(spec):
     ]
     commands = {
         "dsh": ([local / "node-win-x64/bin/node.exe", local / "@deepseek-ai/dsh/lib/bin.js"], dsh_flags),
+        "gemini": ([local / "node-win-x64/bin/node.exe", local / "@google/gemini-cli/bundle/gemini.js"], ["--yolo", "-p"]),
         "agy": ([CLIENTS / "agy.exe"], ["--sandbox", "--dangerously-skip-permissions", "--disable-slash-commands", "-p"]),
         "claude": (
             [npm / "@anthropic-ai/claude-code/bin/claude.exe"],
@@ -542,7 +563,7 @@ def command(spec):
     check(client in commands, f"unknown client: {client}")
     prefix, flags = commands[client]
     native = shutil.which(client + (".exe" if os.name == "nt" else ""))
-    if native:
+    if native and client != "gemini":
         prefix = [native]
     if spec.get("executable"):
         prefix = [spec["executable"]]

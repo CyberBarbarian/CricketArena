@@ -10,7 +10,18 @@ if (!(Test-Path $agy) -and !(Get-Command agy.exe -ErrorAction SilentlyContinue))
     if ((Get-FileHash $payload -Algorithm SHA512).Hash -ne $release.sha512) {throw 'agy checksum mismatch'}
     Move-Item -LiteralPath $payload -Destination $agy
 }
-if (!(Get-Command dsh.cmd -ErrorAction SilentlyContinue)) {
-    npm.cmd install --prefix $dir --no-audit --no-fund --ignore-scripts --fetch-retries=1 node-win-x64@24.22.3 '@deepseek-ai/dsh@0.3.0-rc.2'
-    if ($LASTEXITCODE) {throw 'DSH installation failed'}
+$packages = @()
+if (!(Test-Path -LiteralPath (Join-Path $dir 'node_modules/node-win-x64/bin/node.exe') -PathType Leaf)) {
+    $packages += 'node-win-x64@24.22.3'
+}
+if (!(Test-Path -LiteralPath (Join-Path $dir 'node_modules/@deepseek-ai/dsh/lib/bin.js') -PathType Leaf) -and
+    !(Get-Command dsh.cmd -ErrorAction SilentlyContinue)) {
+    $packages += '@deepseek-ai/dsh@0.3.0-rc.2'
+}
+if (!(Test-Path -LiteralPath (Join-Path $dir 'node_modules/@google/gemini-cli/bundle/gemini.js') -PathType Leaf)) {
+    $packages += '@google/gemini-cli@0.74.0'
+}
+if ($packages.Count) {
+    npm.cmd install --prefix $dir --save-exact --no-audit --no-fund --ignore-scripts --fetch-retries=1 @packages
+    if ($LASTEXITCODE) {throw 'Local client installation failed'}
 }
