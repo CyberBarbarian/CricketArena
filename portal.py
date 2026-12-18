@@ -11,7 +11,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 
-from arena import ROOT, check, encode, main, read, unique
+from arena import ROOT, check, encode, main, read, unique, seat_deadlines
 
 STATIC = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript"}
 
@@ -24,8 +24,11 @@ def data(home):
         cfg = json.loads(conn.execute("SELECT config FROM season").fetchone()[0])
         for n, deadline, plan, report in conn.execute("SELECT * FROM rounds ORDER BY id"):
             entries = dict(conn.execute("SELECT player,digest FROM entries WHERE round=? ORDER BY id", (n,)))
-            state = "frozen" if plan else "expired" if time.time() >= deadline else "open"
+            deadlines = seat_deadlines(conn, n, cfg["players"], deadline)
+            state = "frozen" if plan else "expired" if time.time() >= max(deadlines.values()) else "open"
             row = dict(round=n, state=state, entries=entries, deadline_unix=deadline)
+            if cfg.get("latency_compensation"):
+                row["seat_deadlines"] = deadlines
             if report:
                 row.update(state="review", timelines={})
                 row.update(json.loads(report))

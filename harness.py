@@ -22,7 +22,8 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 
-from arena import LIMIT, ROOT, check, encode, main, package, read, unique
+from arena import LIMIT, ROOT, check, encode, main, package, read, unique, set_extension
+from latency import LatencyBudget
 
 CLIENTS = ROOT / ".cache" / "clients"
 TASK = "Read TASK.md in this directory. Complete the contest entry in this workspace. Follow its submission instructions."
@@ -293,6 +294,8 @@ def _yaml_scalar(value) -> str:
 
 def _render_dsh_patch_yaml(spec: dict, *, api_key_env: str, base_url: str | None) -> str:
     """Build $DSH_HOME/cordis.patch.yml for headless DSH without embedding any secret values."""
+    effort = spec.get("dsh_reasoning_effort")
+    check(effort is None or base_url, "dsh_reasoning_effort needs a configured relay")
     model = spec.get("model") or (_lookup_secret_env(spec, "DEEPSEEK_MODEL") if base_url else None)
     lines: list[str] = []
     if base_url:
@@ -327,11 +330,25 @@ def _render_dsh_patch_yaml(spec: dict, *, api_key_env: str, base_url: str | None
             f"          - id: {_yaml_scalar(model_id)}",
             f"            contextWindow: {context_window}",
             f"            maxTokens: {max_tokens}",
+        ])
+        if effort is not None:
+            check(compat and compat.get("thinkingFormat") == "deepseek" and effort in ("off", "high"),
+                  "dsh_reasoning_effort requires DeepSeek completions and off or high")
+            # Hand-declared routes have no reasoning metadata by default.
+            # Without this map, pi-ai omits thinking even for an explicit off.
+            lines.extend([
+                "            reasoningEfforts:",
+                '              "off": "off"',
+                '              high: "high"',
+            ])
+        lines.extend([
             "- id: agent-default-model",
             "  config:",
             "    provider: \"relay\"",
             f"    model: {_yaml_scalar(model_id)}",
         ])
+        if effort is not None:
+            lines.append(f"    reasoningEffort: {_yaml_scalar(effort)}")
     elif model:
         lines.extend([
             "- id: agent-default-model",
@@ -399,6 +416,19 @@ def _discover_git_bash_path() -> str | None:
     return None
 
 
+def _client_base_url(spec):
+    if spec.get("base_url"):
+        return spec["base_url"]
+    if spec.get("base_url_env"):
+        return _lookup_secret_env(spec, spec["base_url_env"])
+    if spec["client"] == "dsh":
+        return _lookup_secret_env(spec, "DEEPSEEK_BASE_URL")
+    if spec["client"] == "gemini" and spec.get("env_file"):
+        # Never implicitly route a seat key to the organizer's gateway.
+        return _read_env_file_value(spec["env_file"], "GOOGLE_GEMINI_BASE_URL")
+    return None
+
+
 def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = None) -> dict[str, str]:
     """Build a minimal, scrubbed environment dictionary for a contestant subprocess."""
     env: dict[str, str] = {}
@@ -439,6 +469,8 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
     env["no_proxy"] = no_proxy
 
     if client == "gemini":
+        if spec.get("trace_gemini"):
+            env["ARENA_GEMINI_TRACE"] = "1"
         env["GEMINI_CLI_HOME"] = env["HOME"]
         env["GEMINI_CLI_TRUST_WORKSPACE"] = "true"
         env["GEMINI_CLI_NO_RELAUNCH"] = "1"
@@ -446,6 +478,16 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
         config_dir = seat_home / ".gemini"
         _mkdir_private(config_dir, parents=True, exist_ok=True)
         settings = {"security": {"auth": {"selectedType": "gemini-api-key"}}}
+        if "gemini_loop_model" in spec:
+            # Keep loop detection enabled on relays without the CLI's preview models.
+            models = {"loop-detection": spec["gemini_loop_model"],
+                      "loop-detection-double-check": spec.get("model")}
+            check(all(isinstance(m, str) and m.startswith("gemini-") and
+                      m.removeprefix("gemini-").replace("-", "").replace(".", "").isalnum()
+                      for m in models.values()), "expected concrete Gemini loop and main models")
+            settings["modelConfigs"] = {"customAliases": {
+                name: {"extends": "base", "modelConfig": {"model": model}}
+                for name, model in models.items()}}
         (config_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     else:
         for key in ("USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"):
@@ -471,6 +513,8 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
             "gemini": () if spec.get("api_key_env") else ("GEMINI_API_KEY",),
         }.get(client, ())
         for key in client_env_allow:
+            if spec and key == spec.get("alternate_key_env"):
+                continue
             val = _lookup_secret_env(spec, key)
             if val:
                 env[key] = val
@@ -490,13 +534,7 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
                     env["ANTHROPIC_API_KEY"] = val
                 elif client in ("agy", "gemini"):
                     env["GEMINI_API_KEY"] = val
-        base_url = spec.get("base_url")
-        base_url_env = spec.get("base_url_env")
-        if not base_url and base_url_env:
-            base_url = _lookup_secret_env(spec, base_url_env)
-        elif not base_url and client == "gemini" and spec.get("env_file"):
-            # Never implicitly route a seat key to the organizer's gateway.
-            base_url = _read_env_file_value(spec["env_file"], "GOOGLE_GEMINI_BASE_URL")
+        base_url = _client_base_url(spec)
         if base_url:
             if client == "codex":
                 env["OPENAI_BASE_URL"] = base_url
@@ -504,6 +542,9 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
                 env["ANTHROPIC_BASE_URL"] = base_url
             elif client == "gemini":
                 env["GOOGLE_GEMINI_BASE_URL"] = base_url
+                # The CLI defaults to 60 s, shorter than observed relay waits.
+                # Still subject to the original development window deadline.
+                env["GEMINI_API_HEADERS_TIMEOUT_MS"] = "120000"
 
     # Optional explicit extra env from untracked clients config (never allow organizer path or TEMP override).
     extra = spec.get("env")
@@ -565,9 +606,17 @@ def command(spec):
     native = shutil.which(client + (".exe" if os.name == "nt" else ""))
     if native and client != "gemini":
         prefix = [native]
+    if client == "claude" and os.name == "nt":
+        bundled = CLIENTS.parent / "edh-claude-2.1.345/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+        if bundled.is_file():
+            prefix = [bundled]
     if spec.get("executable"):
         prefix = [spec["executable"]]
     check(all(Path(p).is_file() for p in prefix), f"missing {client} installation")
+    if client == "gemini" and not spec.get("executable") and (_client_base_url(spec) or spec.get("trace_gemini")):
+        trace = ROOT / "tools/gemini_trace.cjs"
+        check(trace.is_file(), "missing Gemini trace helper")
+        prefix = [prefix[0], "--require", trace, prefix[1]]
     if model:
         if client == "dsh":
             # Configured in per-seat $DSH_HOME/cordis.patch.yml during develop().
@@ -600,6 +649,12 @@ def doctor(specs):
             }
             if spec.get("base_url"):
                 info["base_url"] = spec["base_url"]
+            if spec["client"] == "dsh" and spec.get("dsh_reasoning_effort"):
+                info["dsh_reasoning_effort"] = spec["dsh_reasoning_effort"]
+            if spec["client"] == "gemini" and env.get("GEMINI_API_HEADERS_TIMEOUT_MS"):
+                info["headers_timeout_ms"] = int(env["GEMINI_API_HEADERS_TIMEOUT_MS"])
+            if spec["client"] == "gemini" and "gemini_loop_model" in spec:
+                info["gemini_loop_model"] = spec["gemini_loop_model"]
             status[name] = info
         except (ValueError, OSError, subprocess.SubprocessError) as e:
             status[name] = {"available": False, "client": spec.get("client"), "error": str(e)}
@@ -684,6 +739,14 @@ def _render_task_md(player: str, number: int, seats_count: int) -> str:
 
 You are building a **{fmt_label}** deck and autonomous bot (`seats_count = {seats_count}`). Maximize match wins.
 
+## First checkpoint
+Check `python arena_cli.py status` now. Aim to have a legal deck and a small,
+working deck-specific change to the starter bot submitted within the first
+third of your time. Save one change per tool call. Check and submit this
+version before long searches, practice runs or a rewrite. Then practice,
+fix any faults and submit improved versions while time remains. Calls can
+take minutes to finish. Unfinished tool calls at the deadline are lost.
+
 ## Rules & Runtime Constraints
 - Read `README.md` for the `protocol: 1` JSON Lines interface and `sdk.py` helpers (`sdk_reference.py` always holds the clean reference SDK).
 - Construct a legal 100-card Commander deck in `deck.json` (`commanders` + `main`).
@@ -701,7 +764,12 @@ You are building a **{fmt_label}** deck and autonomous bot (`seats_count = {seat
   - `python card_search.py deck deck.json`
 
 ## Check, Practice & Submit via `arena_cli.py`
-Timer, seat count, and local broker credentials are in `window.json`. Use `arena_cli.py`:
+Initial timer, seat count, and local broker credentials are in `window.json`.
+Use `python arena_cli.py status` for your current deadline, including any API latency credit.
+- Budget time for a working submission before optimization. Check remaining time often.
+  After your first submission, practice immediately, inspect
+  `diagnostics.forfeited` and `diagnostics.stderr`, fix runtime errors and resubmit.
+  A syntax check alone cannot find runtime errors. Re-submit improvements before the deadline.
 - Check window status & latest accepted entry: `python arena_cli.py status`
 - Validate deck legality, package limits, and Python syntax: `python arena_cli.py check`
 - Run an isolated {seats_count}-seat practice game (`--seat` in `{seat_range}`):
@@ -1171,7 +1239,7 @@ class ContestantBroker:
             "ok": True,
             "player": self.player,
             "round": self.round_number,
-            "state": status["state"],
+            "state": "expired" if status["state"] == "open" and time.time() >= self.deadline else status["state"],
             "seats_count": self.seats_count,
             "deadline_unix": self.deadline,
             "remaining_seconds": remaining,
@@ -1357,7 +1425,7 @@ class ContestantBroker:
 
 
 async def stop(proc):
-    if proc.returncode is not None:
+    if proc is None:
         return
     if os.name == "nt":
         cleanup = await asyncio.create_subprocess_exec("taskkill.exe", "/PID", str(proc.pid), "/T", "/F",
@@ -1394,6 +1462,42 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
     reader = None
     answer = {}
     start = time.time()
+    meter = latency = None
+    summary = {}
+    audit = home / f"round-{number}" / f"{player}.latency.json"
+    audit_failures = 0
+    audit_pending = False
+
+    def refresh(now, final=False):
+        nonlocal deadline, summary, audit_failures, audit_pending
+        if latency is None:
+            return
+        report = latency.report(now)
+        credit = report["credited_seconds"]
+        if credit > summary.get("credited_seconds", 0):
+            with _db_lock(home / "season.sqlite"):
+                deadline = set_extension(home, number, player, credit)
+                broker.deadline = deadline
+        if final or audit_pending or report["events"] != last_events:
+            tmp = audit.with_suffix(".tmp")
+            try:
+                tmp.write_bytes(encode(report))
+                tmp.replace(audit)
+                audit_pending = False
+                last_events[:] = report["events"]
+            except OSError:
+                # A Windows reader can briefly block replace(). SQLite above
+                # is authoritative. Retry the snapshot on the next tick and
+                # retain full evidence in the receipt if still locked at exit.
+                audit_failures += 1
+                audit_pending = True
+        summary = {k:v for k,v in report.items() if k != "events"}
+        if audit_failures:
+            summary.update(audit_write_failures=audit_failures, audit_pending=audit_pending)
+        if final and audit_pending:
+            summary["events"] = report["events"]
+
+    last_events = []
 
     try:
         check(start < deadline, "deadline passed")
@@ -1465,28 +1569,75 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                 (persistent / f"receipt-{number}.json").write_bytes(encoded)
             return ans
 
+        if window.get("latency_compensation") and spec:
+            latency = LatencyBudget(start, deadline)
+            if spec["client"] == "codex":
+                from codex_meter import CodexMeter
+                meter = CodexMeter(latency)
+            else:
+                from relay_meter import RelayMeter
+                upstream = _client_base_url(spec)
+                check(upstream and spec["client"] in ("dsh","claude","gemini"),
+                      "compensation requires a supported relay or native Codex")
+                meter = RelayMeter(latency, dict(spec, base_url=upstream))
+                spec = dict(spec, base_url=await meter.start())
         env = build_client_env(seat_tmp, seat_runtime, spec=spec)
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=stage_dir,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=os.name != "nt",
-        )
-
+        if latency and spec["client"] == "codex":
+            argv = await meter.start(argv, env)
         log_limit = 8 * 2**20
+        count = 0
+        restarts = 0
+        stream_restarts = 0
 
-        async def drain():
-            count = 0
+        async def drain(child, tail_buf):
+            nonlocal count
             with (home / f"round-{number}" / f"{player}.log").open("ab") as log:
-                while chunk := await proc.stdout.read(32768):
+                while chunk := await child.stdout.read(32768):
+                    tail_buf.extend(chunk)
+                    if len(tail_buf) > 4096:
+                        del tail_buf[:-4096]
                     if count < log_limit:
                         log.write(chunk[:log_limit - count])
+                        if spec and spec.get("trace_gemini"):
+                            log.flush()
                         count += len(chunk)
 
-        reader = asyncio.create_task(drain())
+        async def finish_reader(task, tail_buf, child):
+            if task is None:
+                return ""
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except TimeoutError:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                transport = getattr(child, "_transport", None)
+                if transport is not None:
+                    transport.close()
+            return tail_buf.decode("utf-8", "replace").lower()
+
+        async def launch(args):
+            # Keep one credential per session, alternating only at a round
+            # boundary or a fresh client launch, never during an API stream.
+            if spec and spec.get("alternate_key_env"):
+                primary = spec["api_key_env"]
+                source = spec["alternate_key_env"] if (number + restarts) % 2 == 0 else primary
+                selected = _read_env_file_value(spec["env_file"], source)
+                check(selected, "missing assigned seat credential")
+                env[primary] = selected
+                if spec["client"] == "gemini":
+                    env["GEMINI_API_KEY"] = selected
+                elif spec["client"] == "claude" and primary != "ANTHROPIC_AUTH_TOKEN":
+                    env["ANTHROPIC_API_KEY"] = selected
+            child = await asyncio.create_subprocess_exec(
+                *args, cwd=stage_dir, env=env, stdin=subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                start_new_session=os.name != "nt",
+            )
+            buf = bytearray()
+            return child, asyncio.create_task(drain(child, buf)), buf
+
+        tail_buf = bytearray()
+        proc, reader, tail_buf = await launch(argv)
 
         budget = max(0.0, deadline - start)
         grace_lead = min(3.0, budget * 0.4)
@@ -1494,13 +1645,20 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
         grace_stage = 0
 
         try:
-            while time.time() < deadline:
+            while True:
+                refresh(time.time())
+                if time.time() >= deadline:
+                    break
                 if marker.is_file():
                     marker.unlink(missing_ok=True)
                     answer = await asyncio.to_thread(submit_from_stage)
                 remaining = deadline - time.time()
                 if remaining <= 0:
                     break
+                if remaining > grace_lead:
+                    grace_stage = 0
+                elif remaining > grace_final_lead and grace_stage == 2:
+                    grace_stage = 1
                 # Attempt pre-deadline grace auto-submit while `time.time() < deadline`
                 # ONLY when stage files changed since the last accepted submission (or initial stage).
                 if (grace_stage == 0 and remaining <= grace_lead) or (
@@ -1522,23 +1680,44 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                 wait_cap = remaining - next_threshold if next_threshold > 0 and remaining > next_threshold else remaining
                 try:
                     await asyncio.wait_for(proc.wait(), min(0.5, max(0.001, wait_cap)))
-                    if time.time() < deadline:
-                        if marker.is_file():
-                            marker.unlink(missing_ok=True)
-                            answer = await asyncio.to_thread(submit_from_stage)
-                        elif proc.returncode == 0 and await asyncio.to_thread(changed_since_last_submit):
-                            answer = await asyncio.to_thread(submit_from_stage)
-                        else:
-                            last_ok, _, last_err = broker.snapshot_state()
-                            if last_ok is not None:
-                                answer = last_ok
-                            elif not answer and last_err is not None:
-                                answer = last_err
-                            elif not answer:
-                                answer = {"error": "no explicit submission or successful change"}
-                    break
                 except TimeoutError:
-                    pass
+                    continue
+                refresh(time.time())
+                await stop(proc)
+                tail = await finish_reader(reader, tail_buf, proc)
+                reader = None
+                if (proc.returncode and restarts < 2 and spec
+                        and spec.get("client") in ("claude", "gemini") and argv[-1] == TASK):
+                    interrupted = spec["client"] == "gemini" and getattr(meter, "interrupted_stream", False)
+                    signature_error = any(msg in tail for msg in (
+                            "invalid thought signature", "missing a thought_signature",
+                            "invalid `signature` in `thinking` block",
+                            "无法验证历史思考块的签名"))
+                    if deadline - time.time() > 15 and (interrupted or signature_error):
+                        if interrupted:
+                            meter.interrupted_stream = False
+                            stream_restarts += 1
+                        restarts += 1
+                        resume = (TASK + " A previous client session ended with a provider error. "
+                                  "Continue from the existing files. Check arena_cli.py status and "
+                                  "remaining time first. Keep valid submissions and useful work.")
+                        proc, reader, tail_buf = await launch([*argv[:-1], resume])
+                        continue
+                if time.time() < deadline:
+                    if marker.is_file():
+                        marker.unlink(missing_ok=True)
+                        answer = await asyncio.to_thread(submit_from_stage)
+                    elif proc.returncode == 0 and await asyncio.to_thread(changed_since_last_submit):
+                        answer = await asyncio.to_thread(submit_from_stage)
+                    else:
+                        last_ok, _, last_err = broker.snapshot_state()
+                        if last_ok is not None:
+                            answer = last_ok
+                        elif not answer and last_err is not None:
+                            answer = last_err
+                        elif not answer:
+                            answer = {"error": "no explicit submission or successful change"}
+                break
             if not answer:
                 last_ok, _, last_err = broker.snapshot_state()
                 if last_ok is not None:
@@ -1546,19 +1725,29 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                 elif last_err is not None:
                     answer = last_err
         finally:
+            stopped = time.time()
             await stop(proc)
-            if reader is not None:
-                await asyncio.wait_for(reader, timeout=5)
+            await finish_reader(reader, tail_buf, proc)
+            reader = None
+            if meter is not None:
+                await meter.close()
+                meter = None
+                refresh(stopped, final=True)
             if broker is not None:
                 await asyncio.to_thread(broker.close)
                 broker = None
             await asyncio.to_thread(_sync_back, stage_dir, persistent)
     finally:
+        if meter is not None:
+            await meter.close()
         if broker is not None:
             await asyncio.to_thread(broker.close)
         await asyncio.to_thread(_rmtree_retry, stage_dir)
         await asyncio.to_thread(_rmtree_retry, seat_runtime)
 
     return {"returncode": proc.returncode if proc is not None else -1,
+            **({"latency": summary} if latency else {}),
+            "restarts": restarts,
+            "stream_restarts": stream_restarts,
             "elapsed": round(time.time() - start, 2),
             "last": answer}

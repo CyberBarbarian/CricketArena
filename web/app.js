@@ -49,12 +49,14 @@ function renderRound() {
   const open = online && round.state==="open";
   $("status").innerHTML = `<div class="row"><h2>第 ${round.round} 轮提交</h2>
     <em>${states[round.state]||html(round.state)}</em></div>
-    <p>截止时间　${round.deadline_unix ? new Date(round.deadline_unix*1000).toLocaleString("zh-CN",{hour12:false}) : "—"}</p>
+    <p>${round.seat_deadlines ? "基础截止时间" : "截止时间"}　${round.deadline_unix ? new Date(round.deadline_unix*1000).toLocaleString("zh-CN",{hour12:false}) : "—"}</p>
     ${players.map((p,i)=>{
       const hash = round.entries[p];
+      const deadline = round.seat_deadlines?.[p] ?? round.deadline_unix;
       return `<div class="row entry">${nameTag(p)}
+        ${round.seat_deadlines ? `<span>补偿 ${(deadline-round.deadline_unix).toFixed(1)} 秒 · ${new Date(deadline*1000).toLocaleTimeString("zh-CN",{hour12:false})} 截止</span>` : ""}
         <span>${hash ? `✓ <code title="${hash}">${hash.slice(0,8)}</code>` : "未提交"}</span>
-        ${open ? `<button data-seat="${i}">${hash ? "更新" : "提交"}</button>` : ""}</div>`;
+        ${open && Date.now() < deadline*1000 ? `<button data-seat="${i}">${hash ? "更新" : "提交"}</button>` : ""}</div>`;
     }).join("")}`;
   $("status").querySelectorAll("button").forEach(b => b.onclick=()=>upload(players[b.dataset.seat]));
   $("review").hidden = !round.wins;

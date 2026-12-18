@@ -3,10 +3,21 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from arena import encode
-from judge import ENGINE, digest, public_lines, replay, request
+from judge import ENGINE, Rejected, digest, public_lines, replay, request, validate_mulligan
 
 
 class Visibility(unittest.TestCase):
+    def test_opening_hand_boundary_uses_bottom_not_redraw_count(self):
+        hand = list(range(7))
+        redraw = dict(kind="mulligan",keep=False,bottom=[])
+        for free in (0,1):
+            d = dict(kind="mulligan",hand=hand,taken=6+free,bottom=6)
+            validate_mulligan(d,redraw)
+            d.update(taken=7+free,bottom=7)
+            with self.assertRaisesRegex(Rejected,"zero opening hand"):
+                validate_mulligan(d,redraw)
+            validate_mulligan(d,dict(kind="mulligan",keep=True,bottom=hand))
+
     def test_controller_data_not_forwarded(self):
         d = {"kind": "priority", "player": 1}
         state = {"actor": 1, "view": {"viewer": 1, "pending": d},

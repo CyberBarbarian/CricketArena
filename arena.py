@@ -71,7 +71,43 @@ CREATE TABLE IF NOT EXISTS rounds(
 CREATE TABLE IF NOT EXISTS entries(
  id INTEGER PRIMARY KEY, round INTEGER NOT NULL, player TEXT NOT NULL,
  received INTEGER NOT NULL, digest TEXT NOT NULL, payload BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS extensions(
+ round INTEGER NOT NULL, player TEXT NOT NULL, seconds REAL NOT NULL CHECK(seconds BETWEEN 0 AND 450),
+ PRIMARY KEY(round, player));
 """
+
+
+def seat_deadlines(db, number, players, deadline):
+    deadlines = dict.fromkeys(players, deadline)
+    # The read-only portal can also open seasons created before extensions existed.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extensions'").fetchone():
+        for player, seconds in db.execute("SELECT player,seconds FROM extensions WHERE round=?", (number,)):
+            deadlines[player] = deadline + seconds
+    return deadlines
+
+
+def set_extension(home, number, player, seconds):
+    """Record the organizer's cumulative latency allowance and return the seat deadline."""
+    check(type(seconds) in (int, float) and 0 <= seconds <= 450, "invalid extension")
+    path = home / "season.sqlite"
+    check(path.is_file(), "run init first")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(SCHEMA)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT config FROM season").fetchone()
+        check(row, "run init first")
+        cfg = json.loads(row[0])
+        check(cfg.get("latency_compensation") is True, "latency compensation disabled")
+        check(player in cfg["players"], "unknown player")
+        current = db.execute("SELECT id,deadline,plan,report FROM rounds ORDER BY id DESC LIMIT 1").fetchone()
+        check(current and current[0] == number, "wrong round")
+        check(not current[2] and not current[3], "round closed")
+        total = db.execute("""
+            INSERT INTO extensions(round,player,seconds) VALUES (?,?,?)
+            ON CONFLICT(round,player) DO UPDATE SET seconds=max(seconds,excluded.seconds)
+            RETURNING seconds
+        """, (number, player, seconds)).fetchone()[0]
+        return current[1] + total
 
 
 def execute(db, args):
@@ -101,9 +137,13 @@ def execute(db, args):
         number = current["id"] + 1 if current else 1
         played = db.execute("SELECT 1 FROM rounds WHERE plan IS NOT NULL LIMIT 1").fetchone()
         budget = cfg["revision_minutes" if played else "initial_minutes"]
-        deadline = int(time.time()) + budget * 60
+        start = time.time()
+        deadline = (start if cfg.get("latency_compensation") is True else int(start)) + budget * 60
         db.execute("INSERT INTO rounds(id,deadline) VALUES (?,?)", (number, deadline))
-        return {"round": number, "deadline_unix": deadline, "minutes": budget}
+        window = {"round": number, "deadline_unix": deadline, "minutes": budget}
+        if cfg.get("latency_compensation") is True:
+            window["latency_compensation"] = True
+        return window
     check(current, "no rounds yet")
     if cmd in ("plan", "review", "stage"):
         field = "report" if cmd == "review" else "plan"
@@ -136,29 +176,33 @@ def execute(db, args):
         return game
     n = current["id"]
     check(args.round == n, "wrong round")
+    deadlines = seat_deadlines(db, n, players, current["deadline"])
+    closes = max(deadlines.values())
     latest = {r["player"]: r for r in db.execute(
         "SELECT * FROM entries WHERE round=? ORDER BY id", (n,))}
     hashes = {p: r["digest"] for p, r in latest.items()}
     if cmd == "void":
         check(not current["report"] and not current["plan"] and len(latest) < len(players)
-              and time.time() >= current["deadline"], "only incomplete expired rounds can be voided")
+              and time.time() >= closes, "only incomplete expired rounds can be voided")
         report = {"round": n, "state": "void", "missing": sorted(set(players) - hashes.keys())}
         db.execute("UPDATE rounds SET report=? WHERE id=?", (encode(report).decode(), n))
         return report
     if cmd == "status":
         state = "review" if current["report"] else "frozen" if current["plan"] else (
-            "expired" if time.time() >= current["deadline"] else "open")
+            "expired" if time.time() >= closes else "open")
         if current["report"] and not current["plan"]:
             state = "void"
-        return {"round": n, "state": state, "deadline_unix": current["deadline"], "entries": hashes}
+        return {"round": n, "state": state, "deadline_unix": current["deadline"],
+                "seat_deadlines": deadlines, "entries": hashes}
     if cmd == "submit":
         check(not current["plan"] and not current["report"] and args.player in players, "closed or unknown player")
         data = package(args.folder)
         from legality import validate_deck
         validate_deck(json.loads(data)["deck"])
         compile(base64.b64decode(json.loads(data)["files"]["main.py"]), "main.py", "exec")
-        now = int(time.time())
-        check(now < current["deadline"], "deadline passed")
+        received = time.time()
+        check(received < deadlines[args.player], "deadline passed")
+        now = int(received)
         digest = hashlib.sha256(data).hexdigest()
         db.execute("INSERT INTO entries(round,player,received,digest,payload) VALUES (?,?,?,?,?)",
                    (n, args.player, now, digest, data))
@@ -168,7 +212,7 @@ def execute(db, args):
         words = {2: "two", 4: "four"}
         check(not current["plan"], "already frozen")
         check(len(latest) == seat_count, f"need {words.get(seat_count, seat_count)} submissions")
-        check(time.time() >= current["deadline"] or args.early, "deadline pending")
+        check(time.time() >= closes or args.early, "deadline pending")
         decks = {p: json.loads(r["payload"])["deck"] for p, r in latest.items()}
         from legality import RULES_ID, validate_deck
         for deck in decks.values():

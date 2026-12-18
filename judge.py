@@ -349,6 +349,15 @@ def record(stream, row):
     stream.flush()
 
 
+def validate_mulligan(decision, action):
+    # CR 103.5. The engine clamps bottom to hand size but accepts further
+    # redraws indefinitely. Use the engine's bottom count including free draws.
+    if (decision.get("kind") == "mulligan" and action.get("kind") == "mulligan"
+            and action.get("keep") is False and decision["bottom"] >= len(decision["hand"])):
+        raise Rejected("No further mulligan at zero opening hand size (CR 103.5). "
+                       "Keep and bottom the full hand. Check your keep condition and card lookup.")
+
+
 async def decide(bots, engine, state, competition, *, diagnostic_seat=None):
     seat = state["actor"]
     prompt = request(state)
@@ -377,6 +386,7 @@ async def decide(bots, engine, state, competition, *, diagnostic_seat=None):
                                    raw_bytes=raw_bytes, action=action)
         return {"kind": "concede"}, await exchange(engine, {"kind": "concede"}), fault_name, detail
     try:
+        validate_mulligan(prompt["decision"], action)
         return action, await exchange(engine, action), None, None
     except Rejected as error:
         if not competition:

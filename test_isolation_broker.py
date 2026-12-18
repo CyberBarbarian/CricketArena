@@ -938,6 +938,20 @@ Path({str(out_log)!r}).write_text(json.dumps({{
                 prefix, flags = command({"client": "gemini"})
             self.assertEqual(prefix, [str(node), str(cli_path)])
             self.assertEqual(flags, ["--yolo", "-p", TASK])
+            spec = {"client": "gemini", "base_url": "https://relay.example.invalid"}
+            prefix, _ = command(spec)
+            self.assertEqual(prefix[0:2], [str(node), "--require"])
+            self.assertEqual(Path(prefix[2]).name, "gemini_trace.cjs")
+            self.assertEqual(prefix[3], str(cli_path))
+            env = build_client_env(Path(tmp), Path(tmp), spec)
+            self.assertEqual(env["GEMINI_API_HEADERS_TIMEOUT_MS"], "120000")
+            self.assertNotIn("ARENA_GEMINI_TRACE", env)
+            relay_file = Path(tmp) / "relay.env"
+            relay_file.write_text("GOOGLE_GEMINI_BASE_URL=https://relay.example.invalid\n", encoding="utf-8")
+            via_file = {"client": "gemini", "env_file": str(relay_file)}
+            self.assertEqual(command(via_file)[0], prefix)
+            with patch.dict("os.environ", {"MY_RELAY": "https://relay.example.invalid"}):
+                self.assertEqual(command({"client": "gemini", "base_url_env": "MY_RELAY"})[0], prefix)
             prefix, flags = command({"client": "gemini", "model": "test-model", "executable": sys.executable})
             self.assertEqual(prefix, [sys.executable])
             self.assertEqual(flags, ["--model", "test-model", "--yolo", "-p", TASK])
@@ -977,6 +991,13 @@ Path({str(out_log)!r}).write_text(json.dumps({{
                 settings = Path(env["GEMINI_CLI_HOME"]) / ".gemini/settings.json"
                 self.assertEqual(json.loads(settings.read_text(encoding="utf-8")),
                                  {"security": {"auth": {"selectedType": "gemini-api-key"}}})
+
+            loop = dict(custom, model="gemini-4-carbon", gemini_loop_model="gemini-3.8-flash")
+            build_client_env(b / "tmp", b, loop)
+            aliases = json.loads(settings.read_text(encoding="utf-8"))["modelConfigs"]["customAliases"]
+            self.assertEqual({k: v["modelConfig"]["model"] for k, v in aliases.items()},
+                             {"loop-detection": "gemini-3.8-flash",
+                              "loop-detection-double-check": "gemini-4-carbon"})
 
     def test_command_argv_for_all_four_clients(self):
         exe = sys.executable

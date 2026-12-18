@@ -1,6 +1,11 @@
 # Install only missing Windows clients under this project, without modifying PATH.
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path (Split-Path $PSScriptRoot) '.cache/clients'
+$claudeDir = Join-Path (Split-Path $PSScriptRoot) '.cache/edh-claude-2.1.345'
+if (!(Test-Path -LiteralPath (Join-Path $claudeDir 'node_modules/@anthropic-ai/claude-code/bin/claude.exe') -PathType Leaf)) {
+    npm.cmd install --prefix $claudeDir --save-exact --no-audit --no-fund --fetch-retries=1 '@anthropic-ai/claude-code@2.1.345'
+    if ($LASTEXITCODE) {throw 'Local Claude Code installation failed'}
+}
 New-Item -Path $dir -ItemType Directory -Force | Out-Null
 $agy = Join-Path $dir 'agy.exe'
 if (!(Test-Path $agy) -and !(Get-Command agy.exe -ErrorAction SilentlyContinue)) {

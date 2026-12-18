@@ -22,11 +22,33 @@ python league.py rehearse .arena/trial --rounds 2
 - 赛季目录包含 season.sqlite、每人独立的 work 目录、每轮 round-N 目录和网页导出。除公开看板外，按私有数据保管。日志、源码、动作记录可能包含隐藏信息。目录 .arena、.cache 和 engine/target 均被 Git 忽略。
 - 默认 [season.json](season.json) 首轮 60 分钟，此后 20 分钟，每轮 4 局。可配置为 4 的倍数。初始化后以赛季数据库中的设置为准。各家都结束并且交齐时可提前冻结。
 
+## 开发时间补偿
+
+新赛季可在赛季 JSON 中设置 `"latency_compensation": true`。未启用时继续使用统一截止时间。15 分钟预实验还需设置 `"initial_minutes": 15`，常规赛季的默认分钟数不变。中转计时依赖 `python -m pip install h11==0.16.0`。
+
+平台从模型请求发起计时，遇到首个可观察的文本、推理增量或工具调用即停。单次前 15 秒计入正常预算，超出部分按秒补回，每次最多 120 秒。429、5xx 或 Gemini 历史签名错误等引发已确认重试时，补回失败请求和重试前等待，仍受单次上限约束。等待下一次重试期间不会预支尚未确认的退避时间。并行补偿区间取并集，每席每轮最多补 450 秒。正常输出、工具运行和练习本身不触发补时。无法从首个事件区分上游排队和未输出的模型思考。
+
+DSH、Claude Code 和 Gemini 使用每席独立的本机环回代理，转发到已配置的 HTTPS 中转。代理不跟随重定向，需能直连上游。原生 Codex 仍沿用现有登录，向本机临时接收器报告原生事件。WebSocket 时间受指标采样影响，HTTP 请求需收到响应头后才能回算起点。不要使用缺少可观测请求的席位做时间公平性结论。
+
+`window.json` 给出初始截止时间。选手用 `python arena_cli.py status` 查看当前剩余时间。组织者查看 `round-N/<player>.latency.json` 中每次请求的时间及补偿区间长度、`receipts.json` 的 `latency` 汇总，以及 `arena.py status` 的 `seat_deadlines`。实际开发耗时包含等待，`effective_seconds` 扣除补偿。延迟审计文件不包含请求正文或密钥。
+
+中转席位可在私有客户端配置中同时指定 `env_file`、`api_key_env` 与 `alternate_key_env`，后两项为该文件中两把密钥的变量名。首轮使用第一把，下一轮或平台重启该席客户端时交替选择。一次会话内保持同一把密钥，不在席位间共享备用密钥。
+
 ## 四家原生客户端
 
 [clients.json](clients.json) 对应 DeepSeek Harness、Google Antigravity、Claude Code 和 Codex。doctor 检查可执行文件和版本，不测试登录、模型可用性或额度。模型留空时沿用各客户端默认设置。需要固定模型时为 agy、claude、codex 配置 model，DSH 使用自己的 headless profile。可为各家指定 executable 的绝对路径。
 
-本机在 .cache/clients 中放置了 Google CLI、DeepSeek Harness 和与其匹配的 Node.js。Windows x64 可运行 `./tools/setup-clients.ps1` 重新准备这些本地依赖，需要 npm 和网络。Claude Code 和 Codex 使用已有安装。真实比赛前需在各客户端完成账号配置。
+Windows x64 可运行 `./tools/setup-clients.ps1` 安装项目本地的 Google CLI、DeepSeek Harness、配套 Node.js 和 Claude Code 2.1.345，需要 npm 和网络。Claude 优先使用项目副本，显式 `executable` 优先级最高。Codex 使用已有安装。真实比赛前需在各客户端完成账号配置。
+
+内置 Gemini CLI 配置中转地址时（`base_url`、`base_url_env` 或席位 `env_file` 中的 `GOOGLE_GEMINI_BASE_URL`），默认等待响应头 120 秒。可用席位 `env.GEMINI_API_HEADERS_TIMEOUT_MS` 覆盖。可在该席配置 `"trace_gemini": true` 记录流式请求的状态、时序和进程内匿名编号。客户端本身的输出仍按私有日志处理。
+
+Lighting 的 Gemini 请求遇到 HTTP 400 `Invalid thought signature` 时，先原样重试一次。若同样的拒绝再次出现，尝试把当前工具链按导入历史发送一次，保留调用顺序、参数、工具结果和本地原始历史，不重新执行工具。获得成功响应后，同一进程只对同一模型和完全匹配的历史前缀复用该处理，保留新调用的签名。进程最多保存 128 个历史摘要。导入历史会丢失部分推理上下文。其他中转仍最多原样重试两次。可用 `[arena] Gemini signature recovery` 统计恢复尝试，用诊断日志的 `recovered_prefix` 核对复用次数。
+
+如果中转没有 Gemini CLI 默认的预览模型，可在指定主模型的席位设置 `"gemini_loop_model": "gemini-3.8-flash"`。CLI 会用该模型检测循环，由主模型复核疑似循环。该设置只影响两个检测别名，缺省保留 CLI 原配置。
+
+DSH 自定义 DeepSeek 路由默认沿用上游思考设置。短预算试跑可以在该席显式设置 `"dsh_reasoning_effort": "off"`，由客户端发送 `thinking.type=disabled`。`"high"` 则启用高强度思考。仅对使用 DeepSeek 兼容格式的 Chat Completions 路由有效。该选择会改变模型的推理条件，需在实验配置中固定，并核对每轮的 `clients.json`。中转计时文件还会区分 HTTP 状态、签名拒绝、首个输出后的传输时长和 HTTP 流是否结束。流传输时间包含生成和网络等待，不产生额外补偿。
+
+Claude 或 Gemini 因历史签名错误退出时，平台最多重启两次客户端。启用中转计时时，若 Gemini 最后一次生成请求使用流式接口且已返回 HTTP 200，随后读取上游响应时连接中断或 HTTP 报文被截断，且客户端异常退出，也可以重启。两种情况共享两次上限。新会话保留工作目录、已提交版本和原截止时间，不保证恢复未写入文件的思路。剩余时间不超过 15 秒时不重启。每轮 `receipts.json` 中的 `restarts` 是重启总数，`stream_restarts` 是其中因断流触发的次数。重试和重启都可能增加调用费用。
 
 **以下 run 命令会调用真实模型并可能计费。** 只有要实际开赛时才执行。开发阶段允许查公开资料，各客户端的联网与工具权限仍受本机设置限制。不要将此模式当作面向陌生人的隔离开发服务。
 

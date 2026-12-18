@@ -142,7 +142,9 @@ fn submit(game: &mut Game, line: &str) -> Result<Vec<Event>> {
     Ok(game.submit(actor, action).map_err(|e| format!("{e:?}"))?)
 }
 
-fn main() -> Result<()> {
+const ENGINE_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 4 || !matches!(args[1].as_str(), "smoke" | "serve") {
         return Err("usage: cricket-engine smoke|serve DECKS.json SEED".into());
@@ -191,4 +193,18 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn main() -> Result<()> {
+    // Windows MSVC reserves only 1 MiB for the main thread stack by default,
+    // which unoptimized SA-engine legal_actions / Game::clone frames exceed on large boards.
+    let handle = std::thread::Builder::new()
+        .name("cricket-engine".into())
+        .stack_size(ENGINE_STACK_BYTES)
+        .spawn(|| run().map_err(|e| e.to_string()))?;
+    match handle.join() {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(msg)) => Err(msg.into()),
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }

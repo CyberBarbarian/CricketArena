@@ -215,6 +215,7 @@ CricketArena supports both **2-seat (1v1 Commander)** and **4-seat (4-player Com
   - In **2-seat (1v1)**, every life point and 1-for-1 trade directly advances winning; tempo, low-curve commanders, spot removal, hand disruption, and countermagic are much stronger.
   - In **4-seat**, 1-for-1 trades lose card advantage against the other two opponents; ramp, card draw engines, board wipes, evasive finishers, and threat assessment across `len(p.view["seats"]) - 1` opponents matter more.
 - **Mulligan rule difference**: In 4-seat games, the first mulligan is free (`d["bottom"] == 0` on `taken == 1`); in 2-seat games, there is no free mulligan (`d["bottom"] == taken`). Always read `d["bottom"]` directly instead of assuming a free mulligan.
+- When `d["bottom"] == len(d["hand"])`, another redraw is illegal (CR 103.5). Keep with `sdk.mulligan(True, d["hand"])` at this boundary. Make sure your keep condition can actually be met. Use consistent card identifiers and capitalization when looking up metadata.
 - **Seat rotation**: Every group of `seats_count` formal games gives each player each seat index once. Practice both going first (`--seat 0`) and later seats (`--seat 1`, etc.).
 
 ---

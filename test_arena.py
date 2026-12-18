@@ -7,7 +7,7 @@ from pathlib import Path
 from contextlib import redirect_stderr
 from unittest.mock import patch
 
-from arena import ROOT, main, read
+from arena import ROOT, main, read, set_extension
 
 
 class Season(unittest.TestCase):
@@ -17,11 +17,24 @@ class Season(unittest.TestCase):
         self.root = Path(temp.name)
         self.folder = self.root / "submission"
         shutil.copytree(ROOT / "starter", self.folder)
+        self.db = self.root / "season.sqlite"
         self.players = self.cli("init")["players"]
         self.deadline = self.cli("open")["deadline_unix"]
 
+    def compensated(self):
+        self.root = self.root / "compensated"
+        self.root.mkdir()
+        self.db = self.root / "season.sqlite"
+        path = self.root / "config.json"
+        cfg = dict(read(ROOT / "season.json"), latency_compensation=True)
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.players = self.cli("init", "--config", path)["players"]
+        window = self.cli("open")
+        self.assertIs(window["latency_compensation"], True)
+        self.deadline = window["deadline_unix"]
+
     def cli(self, *args):
-        return main(["--db", str(self.root / "test.sqlite"), *map(str, args)])
+        return main(["--db", str(self.db), *map(str, args)])
 
     def reject(self, reason, *args):
         with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
@@ -37,6 +50,49 @@ class Season(unittest.TestCase):
         self.reject("100 cards", *submit)
         (self.folder / "deck.json").write_text('{"commanders":["X"],"main":{"Y":98,"Y":99}}')
         self.reject("duplicate JSON", *submit)
+
+    def test_compensation_scope_and_expiry(self):
+        me, other = self.players[:2]
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            set_extension(self.root, 1, me, 1)
+        self.compensated()
+        for invalid in (-1, 451, True, float("nan"), "1"):
+            with self.assertRaisesRegex(ValueError, "invalid extension"):
+                set_extension(self.root, 1, me, invalid)
+        with self.assertRaisesRegex(ValueError, "unknown player"):
+            set_extension(self.root, 1, "outsider", 1)
+        for total in (0, 2.5, 2.5, 1):
+            set_extension(self.root, 1, me, total)
+        with patch("arena.time.time", return_value=self.deadline + 2.25):
+            status = self.cli("status", 1)
+            self.assertEqual(status["deadline_unix"], self.deadline)
+            self.assertEqual(status["state"], "open")
+            self.assertEqual(status["seat_deadlines"][me], self.deadline + 2.5)
+            self.reject("deadline passed", "submit", 1, other, self.folder)
+            self.cli("submit", 1, me, self.folder)
+            self.reject("only incomplete", "void", 1)
+        with patch("arena.time.time", return_value=self.deadline + 2.5):
+            self.reject("deadline passed", "submit", 1, me, self.folder)
+            self.assertEqual(self.cli("status", 1)["state"], "expired")
+            self.cli("void", 1)
+            with self.assertRaisesRegex(ValueError, "closed"):
+                set_extension(self.root, 1, me, 3)
+            base = self.cli("open")["deadline_unix"]
+            self.assertEqual(self.cli("status", 2)["seat_deadlines"][me], base)
+            with self.assertRaisesRegex(ValueError, "wrong round"):
+                set_extension(self.root, 1, me, 3)
+
+    def test_compensated_freeze(self):
+        self.compensated()
+        me = self.players[0]
+        set_extension(self.root, 1, me, 450)
+        for player in self.players:
+            self.cli("submit", 1, player, self.folder)
+        with patch("arena.time.time", return_value=self.deadline):
+            self.reject("deadline pending", "freeze", 1)
+            self.cli("freeze", 1, "--early")
+            with self.assertRaisesRegex(ValueError, "closed"):
+                set_extension(self.root, 1, me, 450)
 
     def test_missing_submission_recovery(self):
         self.cli("submit", 1, self.players[0], self.folder)
