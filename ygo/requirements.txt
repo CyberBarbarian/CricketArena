@@ -1,0 +1,9 @@
+# CricketArena YGO (MyCard YGOPro native ocgcore)
+#
+# Python 3.12+ standard library only (ctypes, sqlite3, asyncio, urllib.request).
+# No third-party pip packages (ygo-agent / gym / gymnasium / numpy) are required.
+#
+# Native runtime assets live in WSL2 Ubuntu-24.04 at:
+#   ~/.local/share/cricketarena-mycard/current/{libocgcore.so,cards.cdb,lflist.conf,script}
+# Windows-side read-only database & banlist cache lives at:
+#   .cache/mycard/{cards.cdb,lflist.conf,client/strings.conf}
