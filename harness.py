@@ -645,7 +645,6 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
                 "ANTHROPIC_AUTH_TOKEN",
                 "CLAUDE_CODE_USE_BEDROCK",
                 "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CONFIG_DIR",
                 "CLAUDE_CODE_GIT_BASH_PATH",
             ),
             "codex": ("CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"),
@@ -658,6 +657,10 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
             val = _lookup_secret_env(spec, key)
             if val:
                 env[key] = val
+        if client == "claude" and spec.get("env_file"):
+            claude_cfg_from_file = _read_env_file_value(spec["env_file"], "CLAUDE_CONFIG_DIR")
+            if claude_cfg_from_file:
+                env["CLAUDE_CONFIG_DIR"] = claude_cfg_from_file
         if client == "claude" and os.name == "nt" and not env.get("CLAUDE_CODE_GIT_BASH_PATH"):
             git_bash = _discover_git_bash_path()
             if git_bash:
@@ -700,6 +703,15 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
             if root_str in v.lower():
                 continue
             env[k] = v
+
+    if client == "claude":
+        has_claude_config = any(k.upper() == "CLAUDE_CONFIG_DIR" and v.strip() for k, v in env.items())
+        if not has_claude_config:
+            for k in [k for k in env if k.upper() == "CLAUDE_CONFIG_DIR"]:
+                del env[k]
+            claude_config = seat_runtime / "claude-config"
+            _mkdir_private(claude_config, parents=True, exist_ok=True)
+            env["CLAUDE_CONFIG_DIR"] = str(claude_config)
     return env
 
 
@@ -727,22 +739,20 @@ def command(spec):
         'web_search="live"',
         *(["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []),
     ]
+    claude_flags = [
+        "--permission-mode",
+        "acceptEdits",
+        "--allowedTools",
+        "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
+        *(["--no-session-persistence"] if spec.get("session_persistence") is False else []),
+        "--safe-mode",
+        "-p",
+    ]
     commands = {
         "dsh": ([local / "node-win-x64/bin/node.exe", local / "@deepseek-ai/dsh/lib/bin.js"], dsh_flags),
         "gemini": ([local / "node-win-x64/bin/node.exe", local / "@google/gemini-cli/bundle/gemini.js"], ["--yolo", "-p"]),
         "agy": ([CLIENTS / "agy.exe"], ["--sandbox", "--dangerously-skip-permissions", "--disable-slash-commands", "-p"]),
-        "claude": (
-            [npm / "@anthropic-ai/claude-code/bin/claude.exe"],
-            [
-                "--permission-mode",
-                "acceptEdits",
-                "--allowedTools",
-                "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
-                "--no-session-persistence",
-                "--safe-mode",
-                "-p",
-            ],
-        ),
+        "claude": ([npm / "@anthropic-ai/claude-code/bin/claude.exe"], claude_flags),
         "codex": ([shutil.which("node.exe") or "node.exe", npm / "@openai/codex/bin/codex.js"], codex_flags),
     }
     check(client in commands, f"unknown client: {client}")
@@ -1665,6 +1675,70 @@ async def stop(proc):
     await proc.wait()
 
 
+def _parse_dsh_session_id_line(raw_line: bytes) -> str | None:
+    """Extract a DSH session ID from one stdout JSONL event line, if present."""
+    line = raw_line.strip()
+    if not line or not line.startswith(b"{"):
+        return None
+    try:
+        obj = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    for key in ("sessionId", "session_id"):
+        val = obj.get(key)
+        if isinstance(val, str):
+            sid = val.strip()
+            if sid and not sid.startswith("-") and not any(ch.isspace() for ch in sid):
+                return sid
+    return None
+
+
+def _render_continuation_prompt(number: int, seats: int, sha256: str | None, remaining: float) -> str:
+    """Build a uniform, client-neutral organizer prompt for post-submission continuation turns."""
+    sha_label = sha256 or "accepted"
+    seat_range = f"0..{max(0, seats - 1)}"
+    return (
+        f"Continue working on your Round {number} contest entry in this workspace. "
+        f"Your latest accepted submission (sha256 {sha_label}) is safely locked in, "
+        f"and {int(remaining)}s ({remaining / 60:.1f} min) remain in Round {number}. "
+        f"Check `python arena_cli.py status` and `NOTES.md`. "
+        f"Run `python arena_cli.py practice` across multiple seeds and seats ({seat_range}) "
+        f"as well as workspace `--opponents` sparring archetypes to measure performance and catch edge-case faults. "
+        f"If measurable improvements verify cleanly, refine `deck.json` and/or `bot/main.py` and run "
+        f"`python arena_cli.py submit`. "
+        f"If thorough testing confirms no further changes are warranted, exit cleanly without modifying files."
+    )
+
+
+def _continuation_argv(
+    base_argv: list[str],
+    spec: dict,
+    prompt: str,
+    *,
+    dsh_session_id: str | None = None,
+) -> list[str]:
+    """Construct continuation argv for a live client while preserving metering/relay flags."""
+    client = spec.get("client")
+    if client == "claude":
+        if (
+            spec.get("session_persistence") is not False
+            and "--no-session-persistence" not in base_argv[:-1]
+            and len(base_argv) >= 2
+            and base_argv[-2] in ("-p", "--print")
+        ):
+            if "--continue" in base_argv[:-2] or "-c" in base_argv[:-2]:
+                return [*base_argv[:-1], prompt]
+            return [*base_argv[:-2], "--continue", base_argv[-2], prompt]
+        return [*base_argv[:-1], prompt]
+    if client == "dsh" and dsh_session_id:
+        if "--session-id" in base_argv[:-1]:
+            return [*base_argv[:-1], prompt]
+        return [*base_argv[:-1], "--session-id", dsh_session_id, prompt]
+    return [*base_argv[:-1], prompt]
+
+
 async def develop(home, window, player, argv, *, spec=None, seats_count=None, practice_fn=None):
     home = Path(home)
     number, deadline = window["round"], window["deadline_unix"]
@@ -1812,19 +1886,56 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
         count = 0
         restarts = 0
         stream_restarts = 0
+        continuations = 0
+        dsh_session_id: str | None = None
+        parse_dsh_session = bool(spec and spec.get("client") == "dsh")
 
         async def drain(child, tail_buf):
-            nonlocal count
+            nonlocal count, dsh_session_id
+            line_buf = bytearray()
+            line_overflow = False
+            max_scan_line = 65536
             with (home / f"round-{number}" / f"{player}.log").open("ab") as log:
                 while chunk := await child.stdout.read(32768):
                     tail_buf.extend(chunk)
                     if len(tail_buf) > 4096:
                         del tail_buf[:-4096]
+                    if parse_dsh_session:
+                        parts = chunk.split(b"\n")
+                        if len(parts) == 1:
+                            if not line_overflow:
+                                if len(line_buf) + len(parts[0]) > max_scan_line:
+                                    line_overflow = True
+                                    line_buf.clear()
+                                else:
+                                    line_buf.extend(parts[0])
+                        else:
+                            if not line_overflow and len(line_buf) + len(parts[0]) <= max_scan_line:
+                                line_buf.extend(parts[0])
+                                sid = _parse_dsh_session_id_line(bytes(line_buf))
+                                if sid:
+                                    dsh_session_id = sid
+                            line_buf.clear()
+                            line_overflow = False
+                            for mid in parts[1:-1]:
+                                if len(mid) <= max_scan_line:
+                                    sid = _parse_dsh_session_id_line(mid)
+                                    if sid:
+                                        dsh_session_id = sid
+                            trailing = parts[-1]
+                            if len(trailing) > max_scan_line:
+                                line_overflow = True
+                            else:
+                                line_buf.extend(trailing)
                     if count < log_limit:
                         log.write(chunk[:log_limit - count])
                         if spec and spec.get("trace_gemini"):
                             log.flush()
                         count += len(chunk)
+            if parse_dsh_session and line_buf and not line_overflow:
+                sid = _parse_dsh_session_id_line(bytes(line_buf))
+                if sid:
+                    dsh_session_id = sid
 
         async def finish_reader(task, tail_buf, child):
             if task is None:
@@ -1839,10 +1950,11 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                     transport.close()
             return tail_buf.decode("utf-8", "replace").lower()
 
-        async def launch(args):
+        async def launch(args, *, is_continuation: bool = False):
             # Keep one credential per session, alternating only at a round
-            # boundary or a fresh client launch, never during an API stream.
-            if spec and spec.get("alternate_key_env"):
+            # boundary or a fresh client launch, never during an API stream
+            # or a normal auto-continuation turn.
+            if not is_continuation and spec and spec.get("alternate_key_env"):
                 primary = spec["api_key_env"]
                 source = spec["alternate_key_env"] if (number + restarts) % 2 == 0 else primary
                 selected = _read_env_file_value(spec["env_file"], source)
@@ -1862,6 +1974,8 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
             return child, asyncio.create_task(drain(child, buf)), buf
 
         tail_buf = bytearray()
+        sha_before_turn: str | None = None
+        turn_started_at = time.time()
         proc, reader, tail_buf = await launch(argv)
 
         budget = max(0.0, deadline - start)
@@ -1926,38 +2040,86 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                         resume = (TASK + " A previous client session ended with a provider error. "
                                   "Continue from the existing files. Check arena_cli.py status and "
                                   "remaining time first. Keep valid submissions and useful work.")
+                        prev_ok, _, _ = broker.snapshot_state()
+                        sha_before_turn = prev_ok.get("sha256") if prev_ok is not None else None
+                        turn_started_at = time.time()
                         proc, reader, tail_buf = await launch([*argv[:-1], resume])
                         continue
                 if time.time() < deadline:
+                    submitted_on_exit = False
                     if marker.is_file():
                         marker.unlink(missing_ok=True)
                         answer = await asyncio.to_thread(submit_from_stage)
+                        submitted_on_exit = True
                     elif proc.returncode == 0 and await asyncio.to_thread(changed_since_last_submit):
                         answer = await asyncio.to_thread(submit_from_stage)
-                    else:
-                        last_ok, _, last_err = broker.snapshot_state()
+                        submitted_on_exit = True
+
+                    last_ok, _, last_err = broker.snapshot_state()
+                    if not submitted_on_exit:
                         if last_ok is not None:
                             answer = last_ok
                         elif (
                             proc.returncode == 0
                             and restarts < 2
                             and spec
+                            and argv
                             and argv[-1] == TASK
                             and deadline - time.time() > 60
                         ):
                             restarts += 1
+                            dsh_session_id = None
                             resume = (
                                 TASK
                                 + " The previous client session exited without modifying or submitting an entry. "
                                 "Use your local workspace tools to read TASK.md, edit deck.json and bot/main.py, "
                                 "practice, and run python arena_cli.py submit before the deadline."
                             )
+                            sha_before_turn = None
+                            turn_started_at = time.time()
                             proc, reader, tail_buf = await launch([*argv[:-1], resume])
                             continue
                         elif not answer and last_err is not None:
                             answer = last_err
                         elif not answer:
                             answer = {"error": "no explicit submission or successful change"}
+
+                    if (
+                        proc.returncode == 0
+                        and last_ok is not None
+                        and spec is not None
+                        and argv
+                        and argv[-1] == TASK
+                        and spec.get("auto_continue", True)
+                    ):
+                        now = time.time()
+                        remaining = deadline - now
+                        min_continue = float(spec.get("min_continue_seconds", 180.0))
+                        max_continuations = int(spec.get("max_continuations", 4))
+                        idle_stop = float(spec.get("idle_continue_stop_seconds", 90.0))
+                        turn_elapsed = now - turn_started_at
+                        is_idle_continuation = (
+                            continuations >= 1
+                            and last_ok.get("sha256") == sha_before_turn
+                            and turn_elapsed < idle_stop
+                        )
+                        if (
+                            not is_idle_continuation
+                            and remaining > 0
+                            and remaining >= min_continue
+                            and continuations < max_continuations
+                        ):
+                            continuations += 1
+                            sha_before_turn = last_ok.get("sha256")
+                            turn_started_at = time.time()
+                            cont_prompt = _render_continuation_prompt(
+                                number, seats, last_ok.get("sha256"), remaining
+                            )
+                            cont_argv = _continuation_argv(
+                                argv, spec, cont_prompt, dsh_session_id=dsh_session_id
+                            )
+                            proc, reader, tail_buf = await launch(cont_argv, is_continuation=True)
+                            continue
                 break
             if not answer:
                 last_ok, _, last_err = broker.snapshot_state()
@@ -1990,5 +2152,6 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
             **({"latency": summary} if latency else {}),
             "restarts": restarts,
             "stream_restarts": stream_restarts,
+            "continuations": continuations,
             "elapsed": round(time.time() - start, 2),
             "last": answer}

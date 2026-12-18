@@ -1044,6 +1044,23 @@ Path({str(out_log)!r}).write_text(json.dumps({{
                 "acceptEdits",
                 "--allowedTools",
                 "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
+                "--safe-mode",
+                "-p",
+                TASK,
+            ],
+        )
+        _, flags_claude_no_persist = command({
+            "client": "claude",
+            "executable": exe,
+            "session_persistence": False,
+        })
+        self.assertEqual(
+            flags_claude_no_persist,
+            [
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
                 "--no-session-persistence",
                 "--safe-mode",
                 "-p",
@@ -1060,7 +1077,6 @@ Path({str(out_log)!r}).write_text(json.dumps({{
                 "acceptEdits",
                 "--allowedTools",
                 "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
-                "--no-session-persistence",
                 "--safe-mode",
                 "-p",
                 TASK,

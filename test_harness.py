@@ -1,4 +1,6 @@
 import asyncio
+import json
+import os
 import sys
 import tempfile
 import time
@@ -7,7 +9,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from arena import read
-from harness import TASK, develop, prepare
+from harness import (
+    TASK,
+    _continuation_argv,
+    _parse_dsh_session_id_line,
+    build_client_env,
+    command,
+    develop,
+    prepare,
+)
 from league import cli
 
 
@@ -157,9 +167,11 @@ Path('SUBMIT-1').touch()
                     "env_file": str(keyfile),
                     "api_key_env": "GEMINI_RELAY_API_KEY",
                     "alternate_key_env": "SEAT_ALT",
+                    "auto_continue": False,
                 },
             )
             self.assertEqual(result["restarts"], 1)
+            self.assertEqual(result["continuations"], 0)
             self.assertEqual(result["returncode"], 0)
             self.assertIn(p, cli(home, "status", 1)["entries"])
 
@@ -194,3 +206,446 @@ Path('SUBMIT-1').touch()
             new = await develop(home, window, p, [sys.executable, str(fixture), "elves"])
             self.assertNotEqual(initial, new["last"]["sha256"])
             self.assertEqual(read(folder / "receipt-1.json"), new["last"])
+
+    def test_claude_config_dir_isolation_and_command_persistence_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rt_a, rt_b, rt_c, rt_d = (root / f"rt-{tag}" for tag in ("a", "b", "c", "d"))
+            for rt in (rt_a, rt_b, rt_c, rt_d):
+                (rt / "tmp").mkdir(parents=True)
+
+            host_override = str(root / "host-claude")
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": host_override}, clear=False):
+                env_a = build_client_env(rt_a / "tmp", rt_a, spec={"client": "claude"})
+                env_b = build_client_env(rt_b / "tmp", rt_b, spec={"client": "claude"})
+
+                custom_dir = root / "explicit-claude-cfg"
+                env_c = build_client_env(
+                    rt_c / "tmp",
+                    rt_c,
+                    spec={"client": "claude", "env": {"CLAUDE_CONFIG_DIR": str(custom_dir)}},
+                )
+
+                env_file = root / "seat-claude.env"
+                file_cfg_dir = root / "file-claude-cfg"
+                env_file.write_text(f"CLAUDE_CONFIG_DIR={file_cfg_dir}\n", encoding="utf-8")
+                env_d = build_client_env(
+                    rt_d / "tmp",
+                    rt_d,
+                    spec={"client": "claude", "env_file": str(env_file)},
+                )
+
+            self.assertEqual(env_a["CLAUDE_CONFIG_DIR"], str(rt_a / "claude-config"))
+            self.assertEqual(env_b["CLAUDE_CONFIG_DIR"], str(rt_b / "claude-config"))
+            self.assertTrue((rt_a / "claude-config").is_dir())
+            self.assertTrue((rt_b / "claude-config").is_dir())
+            self.assertNotEqual(env_a["CLAUDE_CONFIG_DIR"], env_b["CLAUDE_CONFIG_DIR"])
+            self.assertNotEqual(env_a["CLAUDE_CONFIG_DIR"], host_override)
+            self.assertEqual(env_c["CLAUDE_CONFIG_DIR"], str(custom_dir))
+            self.assertFalse((rt_c / "claude-config").exists())
+            self.assertEqual(env_d["CLAUDE_CONFIG_DIR"], str(file_cfg_dir))
+            self.assertFalse((rt_d / "claude-config").exists())
+
+        exe = sys.executable
+        _, default_flags = command({"client": "claude", "executable": exe})
+        self.assertNotIn("--no-session-persistence", default_flags)
+        self.assertEqual(default_flags[-2:], ["-p", TASK])
+
+        _, disabled_flags = command({"client": "claude", "executable": exe, "session_persistence": False})
+        self.assertIn("--no-session-persistence", disabled_flags)
+
+        base_claude = [exe, *default_flags]
+        cont_claude = _continuation_argv(base_claude, {"client": "claude"}, "NEXT")
+        self.assertEqual(cont_claude, [*base_claude[:-2], "--continue", "-p", "NEXT"])
+
+        base_no_persist = [exe, *disabled_flags]
+        cont_no_persist = _continuation_argv(
+            base_no_persist,
+            {"client": "claude", "session_persistence": False},
+            "NEXT",
+        )
+        self.assertNotIn("--continue", cont_no_persist)
+        self.assertEqual(cont_no_persist, [*base_no_persist[:-1], "NEXT"])
+
+        base_dsh = [exe, "--profile", "headless", "--json", TASK]
+        self.assertEqual(
+            _continuation_argv(base_dsh, {"client": "dsh"}, "NEXT", dsh_session_id="sess-42"),
+            [*base_dsh[:-1], "--session-id", "sess-42", "NEXT"],
+        )
+        self.assertEqual(
+            _continuation_argv(base_dsh, {"client": "dsh"}, "NEXT", dsh_session_id=None),
+            [*base_dsh[:-1], "NEXT"],
+        )
+        self.assertEqual(_parse_dsh_session_id_line(b'{"type":"session","sessionId":"abc-123"}'), "abc-123")
+        self.assertEqual(_parse_dsh_session_id_line(b'{"session_id":"snake-456"}'), "snake-456")
+        self.assertIsNone(_parse_dsh_session_id_line(b"dsh: reasoning: plain text"))
+        self.assertIsNone(_parse_dsh_session_id_line(b'{"sessionId":"--bad-flag"}'))
+
+        base_codex = [exe, "exec", "-c", "otel.log_user_prompt=false", "--model", "gpt-5.4", TASK]
+        self.assertEqual(
+            _continuation_argv(base_codex, {"client": "codex"}, "NEXT"),
+            [*base_codex[:-1], "NEXT"],
+        )
+        base_gemini = [exe, "--yolo", "-p", TASK]
+        self.assertEqual(
+            _continuation_argv(base_gemini, {"client": "gemini"}, "NEXT"),
+            [*base_gemini[:-1], "NEXT"],
+        )
+
+    async def test_claude_auto_continue_injects_continue_preserves_key_and_stops_on_idle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            p = cli(home, "init")["players"][0]
+            prepare(home, p, 1, [])
+            window = cli(home, "open")
+            keyfile = home / "seat.env"
+            keyfile.write_text("ANTHROPIC_AUTH_TOKEN=first\nSEAT_ALT=second\n", encoding="utf-8")
+            trace_file = home / "claude_trace.jsonl"
+            fake_claude = home / "fake_claude.py"
+            fake_claude.write_text(
+                f"""import json, os, subprocess, sys
+from pathlib import Path
+
+trace = Path({str(trace_file)!r})
+count_file = Path("turn_count.txt")
+turn = int(count_file.read_text(encoding="utf-8")) + 1 if count_file.exists() else 1
+count_file.write_text(str(turn), encoding="utf-8")
+
+record = {{
+    "turn": turn,
+    "argv": sys.argv[1:],
+    "token": os.environ.get("ANTHROPIC_AUTH_TOKEN"),
+    "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+}}
+with trace.open("a", encoding="utf-8") as fp:
+    fp.write(json.dumps(record) + "\\n")
+
+if turn == 1:
+    src = Path("bot/main.py").read_text(encoding="utf-8")
+    Path("bot/main.py").write_text(src + "\\n# v1 submission\\n", encoding="utf-8")
+    subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
+elif turn == 2:
+    src = Path("bot/main.py").read_text(encoding="utf-8")
+    Path("bot/main.py").write_text(src + "\\n# v2 continuation improvement\\n", encoding="utf-8")
+    subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
+else:
+    # Turn 3 (2nd continuation): verify no edits triggers anti-nag early-stop cleanly.
+    pass
+""",
+                encoding="utf-8",
+            )
+            base_argv = [
+                sys.executable,
+                str(fake_claude),
+                "--permission-mode",
+                "acceptEdits",
+                "--safe-mode",
+                "-p",
+                TASK,
+            ]
+            result = await develop(
+                home,
+                window,
+                p,
+                base_argv,
+                spec={
+                    "client": "claude",
+                    "env_file": str(keyfile),
+                    "api_key_env": "ANTHROPIC_AUTH_TOKEN",
+                    "alternate_key_env": "SEAT_ALT",
+                },
+            )
+            self.assertEqual(result["returncode"], 0)
+            self.assertEqual(result["restarts"], 0)
+            self.assertEqual(result["continuations"], 2)
+            self.assertIn("sha256", result["last"])
+            self.assertEqual(cli(home, "status", 1)["entries"][p], result["last"]["sha256"])
+
+            rows = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(rows), 3)
+            self.assertNotIn("--continue", rows[0]["argv"])
+            self.assertEqual(rows[1]["argv"][-3:-1], ["--continue", "-p"])
+            self.assertEqual(rows[2]["argv"][-3:-1], ["--continue", "-p"])
+            self.assertIn("safely locked in", rows[1]["argv"][-1])
+            self.assertIn("0..3", rows[1]["argv"][-1])
+            self.assertIn(result["last"]["sha256"], rows[2]["argv"][-1])
+            # Credential and isolated CLAUDE_CONFIG_DIR must never rotate across continuations.
+            self.assertEqual([r["token"] for r in rows], ["first", "first", "first"])
+            self.assertEqual(len({r["config_dir"] for r in rows}), 1)
+            self.assertEqual(Path(rows[0]["config_dir"]).name, "claude-config")
+            # v2 edits synced back to persistent workspace.
+            self.assertIn("# v2 continuation improvement", (home / "work" / p / "bot/main.py").read_text(encoding="utf-8"))
+
+    async def test_dsh_auto_continue_parses_session_id_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            p = cli(home, "init")["players"][0]
+            prepare(home, p, 1, [])
+            window = cli(home, "open")
+            trace_with_id = home / "dsh_with_id.jsonl"
+            script_with_id = f"""import json, subprocess, sys
+from pathlib import Path
+turn_file = Path("dsh_turn.txt")
+turn = int(turn_file.read_text(encoding="utf-8")) + 1 if turn_file.exists() else 1
+turn_file.write_text(str(turn), encoding="utf-8")
+with Path({str(trace_with_id)!r}).open("a", encoding="utf-8") as fp:
+    fp.write(json.dumps({{"turn": turn, "argv": sys.argv[1:]}}) + "\\n")
+print("dsh: reasoning: checking board", flush=True)
+print(json.dumps({{"type": "session", "sessionId": "dsh-sess-789", "cwd": "."}}), flush=True)
+if turn == 1:
+    src = Path("bot/main.py").read_text(encoding="utf-8")
+    Path("bot/main.py").write_text(src + "\\n# dsh v1\\n", encoding="utf-8")
+    subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
+elif turn == 2:
+    src = Path("bot/main.py").read_text(encoding="utf-8")
+    Path("bot/main.py").write_text(src + "\\n# dsh v2\\n", encoding="utf-8")
+    subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
+"""
+            res_with = await develop(
+                home,
+                window,
+                p,
+                [sys.executable, "-c", script_with_id, TASK],
+                spec={"client": "dsh"},
+            )
+            self.assertEqual(res_with["returncode"], 0)
+            self.assertEqual(res_with["restarts"], 0)
+            self.assertEqual(res_with["continuations"], 2)
+            rows = [json.loads(line) for line in trace_with_id.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(rows), 3)
+            self.assertNotIn("--session-id", rows[0]["argv"])
+            self.assertEqual(rows[1]["argv"][-3:-1], ["--session-id", "dsh-sess-789"])
+            self.assertEqual(rows[2]["argv"][-3:-1], ["--session-id", "dsh-sess-789"])
+
+            # Fallback when no JSON sessionId is emitted.
+            p2 = cli(home, "status", 1)["entries"]
+            self.assertIn(p, p2)
+            p_other = read(home / "config.json")["players"][1] if (home / "config.json").is_file() else "gemini"
+            prepare(home, p_other, 1, [])
+            trace_no_id = home / "dsh_no_id.jsonl"
+            script_no_id = f"""import json, subprocess, sys
+from pathlib import Path
+turn_file = Path("dsh_turn2.txt")
+turn = int(turn_file.read_text(encoding="utf-8")) + 1 if turn_file.exists() else 1
+turn_file.write_text(str(turn), encoding="utf-8")
+with Path({str(trace_no_id)!r}).open("a", encoding="utf-8") as fp:
+    fp.write(json.dumps({{"turn": turn, "argv": sys.argv[1:]}}) + "\\n")
+print("plain output without session json", flush=True)
+if turn == 1:
+    subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
+"""
+            res_without = await develop(
+                home,
+                window,
+                p_other,
+                [sys.executable, "-c", script_no_id, TASK],
+                spec={"client": "dsh", "json": False},
+            )
+            self.assertEqual(res_without["returncode"], 0)
+            self.assertEqual(res_without["continuations"], 1)
+            rows_no_id = [json.loads(line) for line in trace_no_id.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(rows_no_id), 2)
+            self.assertNotIn("--session-id", rows_no_id[1]["argv"])
+
+    async def test_auto_continue_guards_and_codex_meter_preservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            players = cli(home, "init")["players"]
+            p = players[0]
+            prepare(home, p, 1, [])
+            window = cli(home, "open")
+
+            def make_counter_script(log_path: Path, *, always_edit: bool = False):
+                return f"""import subprocess, sys
+from pathlib import Path
+log = Path({str(log_path)!r})
+n = int(log.read_text(encoding="utf-8")) + 1 if log.exists() else 1
+log.write_text(str(n), encoding="utf-8")
+if n == 1 or {always_edit!r}:
+    src = Path("bot/main.py").read_text(encoding="utf-8")
+    Path("bot/main.py").write_text(src + f"\\n# rev {{n}}\\n", encoding="utf-8")
+    subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
+"""
+
+            # 1. spec=None never continues even when argv[-1] == TASK and ample time remains.
+            c1 = home / "count_none.txt"
+            res_none = await develop(
+                home, window, p, [sys.executable, "-c", make_counter_script(c1), TASK], spec=None
+            )
+            self.assertEqual(res_none["continuations"], 0)
+            self.assertEqual(int(c1.read_text(encoding="utf-8")), 1)
+
+            # 2. Insufficient remaining time (< min_continue_seconds=180s) does not continue.
+            c2 = home / "count_short.txt"
+            short_window = dict(window, deadline_unix=time.time() + 30)
+            res_short = await develop(
+                home,
+                short_window,
+                p,
+                [sys.executable, "-c", make_counter_script(c2), TASK],
+                spec={"client": "gemini"},
+            )
+            self.assertEqual(res_short["continuations"], 0)
+            self.assertEqual(int(c2.read_text(encoding="utf-8")), 1)
+
+            # 3. max_continuations caps continuation turns even when every turn submits a new version.
+            c3 = home / "count_cap.txt"
+            res_cap = await develop(
+                home,
+                window,
+                p,
+                [sys.executable, "-c", make_counter_script(c3, always_edit=True), TASK],
+                spec={"client": "gemini", "max_continuations": 1},
+            )
+            self.assertEqual(res_cap["continuations"], 1)
+            self.assertEqual(res_cap["restarts"], 0)
+            self.assertEqual(int(c3.read_text(encoding="utf-8")), 2)
+
+            # 3b. argv[-1] != TASK and auto_continue=False do not continue.
+            c_non_task = home / "count_non_task.txt"
+            res_non_task = await develop(
+                home,
+                window,
+                p,
+                [sys.executable, "-c", make_counter_script(c_non_task)],
+                spec={"client": "gemini"},
+            )
+            self.assertEqual(res_non_task["continuations"], 0)
+            self.assertEqual(int(c_non_task.read_text(encoding="utf-8")), 1)
+
+            c_disabled = home / "count_disabled.txt"
+            res_disabled = await develop(
+                home,
+                window,
+                p,
+                [sys.executable, "-c", make_counter_script(c_disabled), TASK],
+                spec={"client": "gemini", "auto_continue": False},
+            )
+            self.assertEqual(res_disabled["continuations"], 0)
+            self.assertEqual(int(c_disabled.read_text(encoding="utf-8")), 1)
+
+            # 3c. Non-idle unchanged continuation (elapsed >= idle_continue_stop_seconds) continues up to max_continuations.
+            c_non_idle = home / "count_non_idle.txt"
+            res_non_idle = await develop(
+                home,
+                window,
+                p,
+                [sys.executable, "-c", make_counter_script(c_non_idle), TASK],
+                spec={"client": "gemini", "max_continuations": 2, "idle_continue_stop_seconds": 0.0},
+            )
+            self.assertEqual(res_non_idle["continuations"], 2)
+            self.assertEqual(int(c_non_idle.read_text(encoding="utf-8")), 3)
+
+            # 4. CodexMeter OTLP -c flags and live endpoint are preserved across continuation launches.
+            codex_trace = home / "codex_trace.jsonl"
+            fake_codex = home / "fake_codex.py"
+            fake_codex.write_text(
+                f"""import json, re, subprocess, sys, urllib.request
+from pathlib import Path
+turn_file = Path("codex_turn.txt")
+turn = int(turn_file.read_text(encoding="utf-8")) + 1 if turn_file.exists() else 1
+turn_file.write_text(str(turn), encoding="utf-8")
+endpoint = None
+for a in sys.argv[1:]:
+    m = re.search(r'endpoint="([^"]+/v1/logs)"', a)
+    if m:
+        endpoint = m.group(1)
+        break
+assert endpoint is not None, f"missing CodexMeter OTLP flag in {{sys.argv}}"
+req = urllib.request.Request(
+    endpoint,
+    data=b'{{"resourceLogs":[]}}',
+    headers={{"Content-Type": "application/json"}},
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=5) as resp:
+    status = resp.status
+with Path({str(codex_trace)!r}).open("a", encoding="utf-8") as fp:
+    fp.write(json.dumps({{"turn": turn, "endpoint": endpoint, "status": status, "prompt": sys.argv[-1]}}) + "\\n")
+if turn == 1:
+    src = Path("bot/main.py").read_text(encoding="utf-8")
+    Path("bot/main.py").write_text(src + "\\n# codex v1\\n", encoding="utf-8")
+    subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
+""",
+                encoding="utf-8",
+            )
+            comp_window = dict(window, latency_compensation=True)
+            res_codex = await develop(
+                home,
+                comp_window,
+                p,
+                [sys.executable, str(fake_codex), "exec", "--sandbox", "workspace-write", TASK],
+                spec={"client": "codex"},
+            )
+            self.assertEqual(res_codex["returncode"], 0)
+            self.assertEqual(res_codex["continuations"], 1)
+            self.assertEqual(res_codex["restarts"], 0)
+            codex_rows = [json.loads(line) for line in codex_trace.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(codex_rows), 2)
+            self.assertEqual(codex_rows[0]["endpoint"], codex_rows[1]["endpoint"])
+            self.assertEqual([r["status"] for r in codex_rows], [200, 200])
+            self.assertIn("safely locked in", codex_rows[1]["prompt"])
+
+            # 5. RelayMeter proxy URL and latency accounting stay alive across continuation turns.
+            from relay_meter import RelayMeter
+
+            async def ok_relay(reader, writer):
+                try:
+                    header = await reader.readuntil(b"\r\n\r\n")
+                    length = 0
+                    for line in header.decode("latin1").splitlines():
+                        if line.lower().startswith("content-length:"):
+                            length = int(line.split(":", 1)[1].strip())
+                    if length:
+                        await reader.readexactly(length)
+                    body = b'{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}'
+                    writer.write(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        b"Connection: close\r\nContent-Length: "
+                        + str(len(body)).encode()
+                        + b"\r\n\r\n"
+                        + body
+                    )
+                    await writer.drain()
+                finally:
+                    writer.close()
+
+            relay_srv = await asyncio.start_server(ok_relay, "127.0.0.1", 0)
+            self.addAsyncCleanup(relay_srv.wait_closed)
+            self.addCleanup(relay_srv.close)
+            relay_trace = home / "relay_trace.jsonl"
+            relay_script = f"""import json, os, subprocess, sys, urllib.request
+from pathlib import Path
+turn_file = Path("relay_turn.txt")
+turn = int(turn_file.read_text(encoding="utf-8")) + 1 if turn_file.exists() else 1
+turn_file.write_text(str(turn), encoding="utf-8")
+url = os.environ["GOOGLE_GEMINI_BASE_URL"] + "/models/x:generateContent"
+with urllib.request.urlopen(url, b"{{}}", timeout=5) as resp:
+    status = resp.status
+with Path({str(relay_trace)!r}).open("a", encoding="utf-8") as fp:
+    fp.write(json.dumps({{"turn": turn, "url": os.environ["GOOGLE_GEMINI_BASE_URL"], "status": status}}) + "\\n")
+if turn == 1:
+    src = Path("bot/main.py").read_text(encoding="utf-8")
+    Path("bot/main.py").write_text(src + "\\n# relay v1\\n", encoding="utf-8")
+    subprocess.run([sys.executable, "arena_cli.py", "submit"], check=True)
+"""
+            with patch.object(
+                RelayMeter,
+                "_connect",
+                lambda _: asyncio.open_connection(*relay_srv.sockets[0].getsockname()),
+            ):
+                res_relay = await develop(
+                    home,
+                    comp_window,
+                    p,
+                    [sys.executable, "-c", relay_script, TASK],
+                    spec={"client": "gemini", "base_url": "https://example.invalid"},
+                )
+            self.assertEqual(res_relay["returncode"], 0)
+            self.assertEqual(res_relay["continuations"], 1)
+            self.assertEqual(res_relay["restarts"], 0)
+            relay_rows = [json.loads(line) for line in relay_trace.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(relay_rows), 2)
+            self.assertEqual(relay_rows[0]["url"], relay_rows[1]["url"])
+            self.assertEqual([r["status"] for r in relay_rows], [200, 200])
+            self.assertGreaterEqual(res_relay["latency"]["attempts"], 2)
