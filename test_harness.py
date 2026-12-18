@@ -110,11 +110,12 @@ Path('SUBMIT-1').touch()
             window = cli(home, "open")
             script = """
 from pathlib import Path
-import subprocess, sys
+import subprocess, sys, time
 f = Path('progress')
 if not f.exists():
-    f.write_text('first')
-    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(7)'])
+    time.sleep(0.15)
+    c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+    f.write_text(str(c.pid))
     print('Invalid thought signature', flush=True)
     sys.exit(1)
 Path('SUBMIT-1').touch()

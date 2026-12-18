@@ -32,6 +32,19 @@ def metric(kind, at):
     return {"resourceMetrics": [{"scopeMetrics": [{"metrics": [item]}]}]}
 
 
+def token_metric(name, at, counts, *, histogram=False):
+    points = []
+    for kind, val in counts.items():
+        point = {"attributes": attrs({"token_type": kind}), "timeUnixNano": str(at * 10**9)}
+        if histogram:
+            point["sum"] = float(val)
+        else:
+            point["asInt"] = str(val)
+        points.append(point)
+    body = {"histogram": {"dataPoints": points}} if histogram else {"sum": {"dataPoints": points}}
+    return {"resourceMetrics": [{"scopeMetrics": [{"metrics": [{"name": name, **body}]}]}]}
+
+
 def ws(at):
     return log("websocket_request", at, duration_ms=0, success="true")
 
@@ -94,3 +107,92 @@ class MeterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.budget.report(20)["attempts"], 0)
         self.assertIn(b"200 OK", await send(path))
         self.assertEqual(self.budget.report(20)["credited_seconds"], 3)
+
+    def test_sse_token_usage_after_first_and_no_turn_metric_double_count(self):
+        secret_prompt = "CODEX_SECRET_PROMPT_4411"
+        secret_tool = "CODEX_SECRET_TOOL_OUTPUT_8822"
+        self.accept(logs(
+            log("user_prompt", 10, prompt=secret_prompt),
+            http(20, 200, 5),
+            log("sse_event", 21, **{"event.kind": "response.output_text.delta", "content": secret_prompt}),
+            # `response.completed` arrives AFTER `response.output_text.delta` already ended `_active`.
+            log("sse_event", 24, **{
+                "event.kind": "response.completed",
+                "input_token_count": 1200,
+                "cached_token_count": 900,
+                "output_token_count": 150,
+                "reasoning_token_count": 80,
+                "tool_token_count": 0,
+            }),
+            log("tool_result", 26, output=secret_tool, arguments=secret_prompt),
+            http(35, 200, 4),
+            log("sse_event", 36, **{"event.kind": "response.function_call_arguments.delta"}),
+            log("sse_event", 39, **{
+                "event.kind": "response.completed",
+                "input_token_count": 1400,
+                "cached_token_count": 1100,
+                "output_token_count": 90,
+                "reasoning_token_count": 40,
+                "tool_token_count": 10,
+            }),
+        ))
+        # Turn-level summary metric emitted at end of turn must NOT double-count already-logged requests.
+        self.accept(token_metric("codex.turn.token_usage", 40, {
+            "input": 2600,
+            "cached_input": 2000,
+            "output": 240,
+            "reasoning_output": 120,
+        }))
+        rep = self.budget.report(50)
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=2600,
+            cached_tokens=2000,
+            output_tokens=240,
+            reasoning_tokens=120,
+            total_tokens=2840,
+            usage_events=2,
+        ))
+        dumped = json.dumps(rep)
+        self.assertNotIn(secret_prompt, dumped)
+        self.assertNotIn(secret_tool, dumped)
+
+    def test_ws_metric_token_usage_prewarm_and_secret_rejection(self):
+        canary = "SK_LIVE_SECRET_CANARY_999"
+        # Prewarm before `user_prompt` must be ignored.
+        self.accept(logs(ws(1)))
+        self.accept(token_metric("codex.turn.token_usage", 2, {"input": 9999, "output": 9999}))
+
+        # Real prompt + early metric delivery before WS request log arrives.
+        self.accept(logs(log("user_prompt", 40, prompt=canary)))
+        self.accept(token_metric("codex.turn.token_usage", 46, {
+            "input": 600,
+            "cached_input": 250,
+            "output": 75,
+            "reasoning_output": 30,
+        }, histogram=True))
+        self.accept(metric("response.output_text.delta", 44))
+        self.accept(logs(ws(41)))
+
+        # Second WS request with `codex.token_usage` sum metric + malformed secret in numeric field.
+        self.accept(logs(
+            ws(60),
+            log("sse_event", 62, **{"event.kind": "response.output_text.delta", "input_token_count": canary}),
+        ))
+        self.accept(token_metric("codex.token_usage", 65, {
+            "non_cached_input": 100,
+            "cached_input": 300,
+            "cache_write_input": 50,
+            "output": 45,
+            "reasoning_output": 15,
+        }))
+
+        rep = self.budget.report(80)
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=1050,
+            cached_tokens=550,
+            output_tokens=120,
+            reasoning_tokens=45,
+            total_tokens=1170,
+            usage_events=2,
+        ))
+        self.assertNotIn(canary, json.dumps(rep))

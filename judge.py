@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from collections import Counter
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -17,7 +18,11 @@ from sandbox import isolated
 class Rejected(ValueError):
     """Explicit refusal from a live engine, distinct from infrastructure failure."""
 
-ENGINE = ROOT / "engine/target/debug" / ("cricket-engine.exe" if os.name == "nt" else "cricket-engine")
+_ENGINE_BIN = "cricket-engine.exe" if os.name == "nt" else "cricket-engine"
+_RELEASE_ENGINE = ROOT / "engine/target/release" / _ENGINE_BIN
+_DEBUG_ENGINE = ROOT / "engine/target/debug" / _ENGINE_BIN
+ENGINE = _RELEASE_ENGINE if _RELEASE_ENGINE.exists() else _DEBUG_ENGINE
+ARCANE_CACHE_DIR = ROOT / ".cache" / "arcane"
 MAX_STEPS = 8000
 MAX_BYTES = 64 * 1024 * 1024
 STDERR_LIMIT = 32 * 1024
@@ -30,8 +35,13 @@ def digest(data):
 
 @asynccontextmanager
 async def process(*args, cwd=ROOT, capture_stderr=False):
+    proc_env = None
+    if args and Path(args[0]).stem.lower() == "cricket-engine":
+        ARCANE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        proc_env = dict(os.environ)
+        proc_env["ARCANE_CACHE_DIR"] = str(ARCANE_CACHE_DIR)
     proc = await asyncio.create_subprocess_exec(
-        *args, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        *args, cwd=cwd, env=proc_env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE if capture_stderr else None,
         limit=4 * 1024 * 1024)
     try:
@@ -250,6 +260,33 @@ def public_lines(state, players, known_public=None):
                 more = f"; +{len(parts) - 8} more" if len(parts) > 8 else ""
                 detail = f' [{"; ".join(shown)}{more}]'
             yield f'T{turn} {players[event["player"]]} blocks x{len(event["blocks"])}{detail}'
+        elif kind == "countered":
+            if card_name := names.get(event.get("card")):
+                yield f"T{turn} countered {card_name}"
+        elif kind == "abilityCountered":
+            if src_name := names.get(event.get("source")):
+                yield f"T{turn} abilityCountered {src_name}"
+        elif kind == "counterFailed":
+            if card_name := names.get(event.get("card")):
+                yield f"T{turn} counterFailed {card_name}"
+        elif kind == "fizzled":
+            if src_name := names.get(event.get("source")):
+                yield f"T{turn} fizzled {src_name}"
+        elif kind == "tokenCreated":
+            tname = event.get("name")
+            if isinstance(tname, str) and tname:
+                yield f"T{turn} tokenCreated {tname}"
+        elif kind == "zoneChanged":
+            to_zone = event.get("to_zone")
+            from_zone = event.get("from_zone")
+            if to_zone == "battlefield":
+                cname = names.get(event.get("to"))
+                if cname and cname != "Face down":
+                    yield f"T{turn} enteredBattlefield {cname}"
+            elif from_zone == "battlefield" and to_zone in ("graveyard", "exile", "command"):
+                cname = names.get(event.get("from")) or names.get(event.get("to"))
+                if cname and cname != "Face down":
+                    yield f"T{turn} leftBattlefield {cname} -> {to_zone}"
 
 
 def snapshot(stage):
@@ -363,6 +400,7 @@ async def decide(bots, engine, state, competition, *, diagnostic_seat=None):
     prompt = request(state)
     raw_bytes = None
     action = None
+    t0 = time.perf_counter()
     try:
         async with asyncio.timeout(10):
             bots[seat].stdin.write(encode(prompt) + b"\n")
@@ -377,6 +415,7 @@ async def decide(bots, engine, state, competition, *, diagnostic_seat=None):
         check(isinstance(action, dict) and isinstance(action.get("kind"), str), "bad action")
         encode(action)
     except (TimeoutError, ValueError, KeyError, BrokenPipeError, ConnectionResetError, RecursionError) as error:
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if not competition:
             raise
         fault_name = type(error).__name__
@@ -384,10 +423,11 @@ async def decide(bots, engine, state, competition, *, diagnostic_seat=None):
         if diagnostic_seat == seat:
             detail = _fault_detail(state, prompt, fault_name, str(error) or fault_name,
                                    raw_bytes=raw_bytes, action=action)
-        return {"kind": "concede"}, await exchange(engine, {"kind": "concede"}), fault_name, detail
+        return {"kind": "concede"}, await exchange(engine, {"kind": "concede"}), fault_name, detail, elapsed_ms
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
     try:
         validate_mulligan(prompt["decision"], action)
-        return action, await exchange(engine, action), None, None
+        return action, await exchange(engine, action), None, None, elapsed_ms
     except Rejected as error:
         if not competition:
             raise
@@ -395,7 +435,7 @@ async def decide(bots, engine, state, competition, *, diagnostic_seat=None):
         if diagnostic_seat == seat:
             detail = _fault_detail(state, prompt, "illegalAction", str(error),
                                    raw_bytes=raw_bytes, action=action)
-        return {"kind": "concede"}, await exchange(engine, {"kind": "concede"}), "illegalAction", detail
+        return {"kind": "concede"}, await exchange(engine, {"kind": "concede"}), "illegalAction", detail, elapsed_ms
 
 
 async def play(stage, out, *, competition=False, diagnostic_seat=None):
@@ -410,6 +450,10 @@ async def play(stage, out, *, competition=False, diagnostic_seat=None):
     out.mkdir(parents=True, exist_ok=False)
     log, counts = [], Counter()
     seat_counts = [Counter() for _ in range(n_seats)]
+    seat_decision_count = [0] * n_seats
+    seat_decision_ms_total = [0.0] * n_seats
+    seat_decision_ms_max = [0.0] * n_seats
+    seat_faults = [None] * n_seats
     known_public = {}
     stderr_task = None
     diagnostic_fault = None
@@ -447,11 +491,16 @@ async def play(stage, out, *, competition=False, diagnostic_seat=None):
                         check(step < MAX_STEPS, "step limit reached")
                         seat = state["actor"]
                         action = None
-                        action, following, fault, detail = await decide(
+                        action, following, fault, detail, elapsed_ms = await decide(
                             bots, engine, state, competition, diagnostic_seat=diagnostic_seat)
+                        seat_decision_count[seat] += 1
+                        seat_decision_ms_total[seat] += elapsed_ms
+                        if elapsed_ms > seat_decision_ms_max[seat]:
+                            seat_decision_ms_max[seat] = elapsed_ms
                         check(following["steps"] == step + 1, "engine step mismatch")
                         adjudication = {"fault": fault} if fault else {}
                         if fault:
+                            seat_faults[seat] = fault
                             log.append(f'T{state["turn"]} {players[seat]} forfeit {fault}')
                             if detail is not None and diagnostic_fault is None:
                                 diagnostic_fault = detail
@@ -480,6 +529,28 @@ async def play(stage, out, *, competition=False, diagnostic_seat=None):
     log.append(f'T{state["turn"]} winner={winner}')
     result = {"plan_id": game["plan_id"], "games": {game["id"]: {"winner": winner, "public_log": log}}}
     (out / "result.json").write_bytes(encode(result))
+    per_seat_metrics = {}
+    for i, player_name in enumerate(players):
+        cnt = seat_decision_count[i]
+        tot_ms = round(seat_decision_ms_total[i], 3)
+        max_ms = round(seat_decision_ms_max[i], 3)
+        per_seat_metrics[player_name] = {
+            "seat": i,
+            "decision_count": cnt,
+            "decision_ms_total": tot_ms,
+            "decision_ms_max": max_ms,
+            "fault": seat_faults[i],
+        }
+    metrics = {
+        "game": game["id"],
+        "seats": list(players),
+        "winner": winner,
+        "turn": state["turn"],
+        "steps": step,
+        "per_seat": per_seat_metrics,
+        "final_seats": state.get("seats", []),
+    }
+    (out / "metrics.json").write_bytes(encode(metrics))
     actions_by_seat = {players[i]: dict(seat_counts[i]) for i in range(n_seats)}
     summary = {"game": game["id"], "steps": step, "turn": state["turn"], "winner": winner,
                "actions": counts, "actions_by_seat": actions_by_seat, "directory": str(out)}
@@ -561,31 +632,39 @@ async def replay(trace, expected_info=None, *, timeline=None, binary=ENGINE, on_
     raise ValueError("incomplete trace")
 
 
-async def play_round(db, number, out, *, competition=True):
-    """Stage one game at a time. Reuse only complete, verified traces on resume."""
+async def play_round(db, number, out, *, competition=True, concurrency=4):
+    """Stage and run up to `concurrency` games in parallel. Reuse only complete, verified traces on resume."""
     def cli(*args):
-        return arena(["--db", str(db), *map(str, args)])
+        return arena(["--db", str(db), *map(str, args)], errors=True)
 
     plan = cli("plan", number)
     check(cli("status", number)["state"] == "frozen", "expected a frozen round")
     out.mkdir(parents=True, exist_ok=True)
-    results = {"plan_id": plan["plan_id"], "games": {}}
-    for game in plan["games"]:
+    sem = asyncio.Semaphore(max(1, int(concurrency)))
+
+    async def run_game(game):
         name = game["id"]
         directory = out / name
-        with tempfile.TemporaryDirectory() as temp:
-            stage = Path(temp) / "stage"
-            cli("stage", number, name, stage)
-            info = snapshot(stage)
-            if competition:
-                info["runtime"] = "isolated-v1"
-            if not directory.exists():
-                print(json.dumps(await play(stage, directory, competition=competition)), flush=True)
-            timeline = []
-            result = await replay(directory / "trace.jsonl", info, timeline=timeline)
-            (directory / "timeline.json").write_bytes(encode(timeline))
-            results["games"][name] = result
-            print(f"Verified {name}: {result['winner']}", flush=True)
+        async with sem:
+            with tempfile.TemporaryDirectory() as temp:
+                stage = Path(temp) / "stage"
+                cli("stage", number, name, stage)
+                info = snapshot(stage)
+                if competition:
+                    info["runtime"] = "isolated-v1"
+                if not directory.exists():
+                    print(json.dumps(await play(stage, directory, competition=competition)), flush=True)
+                timeline = []
+                result = await replay(directory / "trace.jsonl", info, timeline=timeline)
+                (directory / "timeline.json").write_bytes(encode(timeline))
+                print(f"Verified {name}: {result['winner']}", flush=True)
+                return name, result
+
+    completed = dict(await asyncio.gather(*(run_game(game) for game in plan["games"])))
+    results = {
+        "plan_id": plan["plan_id"],
+        "games": {game["id"]: completed[game["id"]] for game in plan["games"]},
+    }
     target = out / "results.json"
     if target.exists():
         check(read(target) == results, "existing results differ")
@@ -608,9 +687,10 @@ def main():
     series.add_argument("number", type=int)
     series.add_argument("out", type=Path)
     series.add_argument("--db", type=Path, default=ROOT / ".arena" / "season.sqlite")
+    series.add_argument("--concurrency", type=int, default=4)
     args = parser.parse_args()
     if args.cmd == "round":
-        result = asyncio.run(play_round(args.db, args.number, args.out))
+        result = asyncio.run(play_round(args.db, args.number, args.out, concurrency=args.concurrency))
     elif args.cmd == "play":
         result = asyncio.run(play(args.stage, args.out, competition=True))
     else:

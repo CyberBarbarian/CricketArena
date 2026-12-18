@@ -133,7 +133,13 @@ def _cmd_status(args, window: dict) -> int:
         print(f"STATUS FAILED: {data.get('error', f'HTTP {code}')}", file=sys.stderr)
         return 1
     seats = data.get("seats_count", window.get("seats_count", "?"))
-    print(f"Player: {data.get('player')} | Round: {data.get('round')} ({data.get('state')}) | Format: {seats}-seat Commander")
+    bracket = data.get("bracket", window.get("bracket", 5))
+    print(
+        f"Player: {data.get('player')} | Round: {data.get('round')} ({data.get('state')}) | "
+        f"Format: {seats}-seat Commander (Bracket {bracket})"
+    )
+    if data.get("extra_banned"):
+        print(f"Season extra banned: {', '.join(data['extra_banned'])}")
     print(f"Remaining: {data.get('remaining_seconds')}s (deadline_unix={data.get('deadline_unix')})")
     if data.get("sha256"):
         print(f"Latest accepted entry: sha256={data['sha256']} (received_unix={data.get('received_unix')})")
@@ -175,10 +181,41 @@ def _cmd_submit(args, window: dict) -> int:
     return 0
 
 
+def _resolve_workspace_opponent(workspace: Path, raw_path: Path) -> Path:
+    if _is_link(workspace):
+        raise ValueError("workspace cannot be a symlink or junction")
+    ws_root = workspace.resolve()
+    candidate = raw_path if raw_path.is_absolute() else (workspace / raw_path)
+    # Check every path component inside workspace for symlinks/junctions before resolving.
+    if _is_link(candidate):
+        raise ValueError(f"opponent directory cannot be a symlink or junction: {raw_path}")
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(ws_root):
+        raise ValueError(f"opponent directory must reside inside your workspace: {raw_path}")
+    rel = resolved.relative_to(ws_root)
+    cur = ws_root
+    for part in rel.parts:
+        cur = cur / part
+        if _is_link(cur):
+            raise ValueError(f"opponent path traverses a symlink or junction: {raw_path}")
+    if not resolved.is_dir():
+        raise ValueError(f"opponent directory not found: {raw_path}")
+    return resolved
+
+
 def _cmd_practice(args, window: dict) -> int:
     payload = _collect_package(args.workspace)
     payload["seed"] = args.seed
     payload["seat"] = args.seat
+    if args.opponents:
+        seats_limit = window.get("seats_count")
+        if isinstance(seats_limit, int) and seats_limit >= 2 and len(args.opponents) > seats_limit - 1:
+            raise ValueError(f"expected at most {seats_limit - 1} --opponents for {seats_limit}-seat format")
+        opp_pkgs = []
+        for opp_raw in args.opponents:
+            opp_dir = _resolve_workspace_opponent(args.workspace, opp_raw)
+            opp_pkgs.append(_collect_package(opp_dir))
+        payload["opponents"] = opp_pkgs
     code, data = _request(window, "POST", "/practice", payload, timeout=240)
     if code >= 400 or not data.get("ok"):
         if args.json:
@@ -272,6 +309,13 @@ def main(argv=None) -> int:
     p_practice = sub.add_parser("practice", help="Run an isolated practice game and return diagnostics")
     p_practice.add_argument("--seed", type=int, default=42, help="Deterministic game seed (default: 42)")
     p_practice.add_argument("--seat", type=int, default=0, help="Candidate seat index (default: 0)")
+    p_practice.add_argument(
+        "--opponents",
+        nargs="+",
+        type=Path,
+        default=None,
+        help="Optional 1..(seats-1) workspace subdirectories (each containing deck.json and bot/) to spar against",
+    )
     p_practice.add_argument("--save", type=Path, default=None, help="Save full JSON practice result to file")
     p_practice.add_argument("--json", action="store_true", help="Print raw JSON response")
 

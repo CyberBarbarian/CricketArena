@@ -60,6 +60,14 @@ def find_pool_path(explicit_catalog: Path | None = None) -> Path | None:
     return None
 
 
+def find_format_path(explicit_catalog: Path | None = None) -> Path | None:
+    for root in _candidate_roots(explicit_catalog):
+        candidate = root / "rules" / "format.json"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def load_catalog(path: Path | None = None) -> dict[str, dict]:
     catalog_path = find_catalog_path(path)
     data = json.loads(catalog_path.read_text(encoding="utf-8"))
@@ -73,16 +81,85 @@ def load_pool(explicit_catalog: Path | None = None) -> dict | None:
     return json.loads(pool_path.read_text(encoding="utf-8"))
 
 
+_LEGALITY_CACHE: dict[Path, tuple[int, object]] = {}
+
+
 def load_legality_module(explicit_catalog: Path | None = None):
     for root in _candidate_roots(explicit_catalog):
-        mod_path = root / "legality.py"
+        mod_path = (root / "legality.py").resolve()
         if mod_path.is_file():
+            mtime_ns = mod_path.stat().st_mtime_ns
+            cached = _LEGALITY_CACHE.get(mod_path)
+            if cached is not None and cached[0] == mtime_ns:
+                return cached[1]
             spec = importlib.util.spec_from_file_location("_cricket_legality", mod_path)
             if spec and spec.loader:
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
+                _LEGALITY_CACHE[mod_path] = (mtime_ns, module)
                 return module
     raise FileNotFoundError("could not locate legality.py in workspace")
+
+
+def _load_bracket_context(explicit_catalog: Path | None = None, legality_mod=None) -> dict:
+    if legality_mod is None:
+        try:
+            legality_mod = load_legality_module(explicit_catalog)
+        except Exception:
+            legality_mod = None
+
+    game_changers = dict(getattr(legality_mod, "GAME_CHANGERS", {})) if legality_mod else {}
+    fast_mana = frozenset(getattr(legality_mod, "PERMANENT_FAST_MANA", ())) if legality_mod else frozenset()
+    mld = frozenset(getattr(legality_mod, "MASS_LAND_DENIAL", ())) if legality_mod else frozenset()
+    one_card_engines = (
+        frozenset(getattr(legality_mod, "ONE_CARD_COMBO_ENGINES", ())) if legality_mod else frozenset()
+    )
+    default_bracket = 5
+    extra_banned: tuple[str, ...] = ()
+    load_defaults = getattr(legality_mod, "load_format_defaults", None) if legality_mod else None
+    if callable(load_defaults):
+        try:
+            default_bracket, extra_banned = load_defaults(find_format_path(explicit_catalog))
+        except Exception:
+            default_bracket, extra_banned = 5, ()
+
+    return {
+        "game_changers": game_changers,
+        "fast_mana": fast_mana,
+        "mld": mld,
+        "one_card_engines": one_card_engines,
+        "default_bracket": default_bracket,
+        "extra_banned": frozenset(extra_banned),
+    }
+
+
+def _card_bracket_tags(name: str, bracket_ctx: dict | None = None) -> list[str]:
+    ctx = bracket_ctx if bracket_ctx is not None else _load_bracket_context()
+    tags: list[str] = []
+    gc_cat = ctx["game_changers"].get(name)
+    if gc_cat is not None:
+        short_cat = "Fast Mana" if gc_cat == "Permanent Fast Mana" else gc_cat
+        tags.append(f"[GC: {short_cat}]")
+    if name in ctx["mld"]:
+        tags.append("[MLD]")
+    if name in ctx["one_card_engines"]:
+        tags.append("[1-Card Combo]")
+    if name in ctx["extra_banned"]:
+        tags.append("[Season Banned]")
+    return tags
+
+
+def _annotate_card_json(name: str, card: dict, bracket_ctx: dict | None = None) -> dict:
+    ctx = bracket_ctx if bracket_ctx is not None else _load_bracket_context()
+    gc_cat = ctx["game_changers"].get(name)
+    return {
+        **card,
+        "game_changer": gc_cat is not None,
+        "game_changer_category": gc_cat,
+        "fast_mana": name in ctx["fast_mana"],
+        "mld": name in ctx["mld"],
+        "bracket_tags": _card_bracket_tags(name, ctx),
+    }
 
 
 def parse_color_identity(raw: str) -> frozenset[str]:
@@ -220,6 +297,9 @@ def filter_cards(
     cmc_min: int | None = None,
     cmc_max: int | None = None,
     partner: str | None = None,
+    max_bracket: int | None = None,
+    extra_banned: tuple[str, ...] | list[str] | set[str] | frozenset[str] | None = None,
+    bracket_ctx: dict | None = None,
     sort_by: str = "cmc",
 ) -> list[tuple[str, dict]]:
     """Filter catalog cards and return deterministically sorted (name, card) pairs."""
@@ -229,8 +309,23 @@ def filter_cards(
     type_matchers = [_compile_type_matcher(q) for q in (types or [])]
     partner_predicate = _build_partner_predicate(partner, cards) if commanders_only else None
 
+    excluded: set[str] = set()
+    if max_bracket is not None:
+        if type(max_bracket) is not int or not 1 <= max_bracket <= 5:
+            raise ValueError(f"invalid max_bracket: {max_bracket!r} (expected integer 1..5)")
+        ctx = bracket_ctx if bracket_ctx is not None else _load_bracket_context()
+        excluded.update(ctx["extra_banned"] if extra_banned is None else extra_banned)
+        if max_bracket <= 3:
+            excluded |= ctx["fast_mana"] | ctx["mld"] | ctx["one_card_engines"]
+        if max_bracket <= 2:
+            excluded |= set(ctx["game_changers"])
+    elif extra_banned is not None:
+        excluded.update(extra_banned)
+
     results: list[tuple[str, dict]] = []
     for name, card in cards.items():
+        if excluded and name in excluded:
+            continue
         if partner_predicate is not None and not partner_predicate(name, card):
             continue
         if target_ci is not None:
@@ -298,7 +393,13 @@ def _flags_summary(card: dict) -> list[str]:
     return flags
 
 
-def format_card_line(name: str, card: dict, *, show_preview: bool = True) -> str:
+def format_card_line(
+    name: str,
+    card: dict,
+    *,
+    show_preview: bool = True,
+    bracket_ctx: dict | None = None,
+) -> str:
     mc = card.get("mc") or "-"
     cmc = card.get("cmc", 0)
     ci = format_ci(card.get("id", ""))
@@ -313,6 +414,9 @@ def format_card_line(name: str, card: dict, *, show_preview: bool = True) -> str
     flags = _flags_summary(card)
     if flags:
         line += f" [{', '.join(flags)}]"
+    btags = _card_bracket_tags(name, bracket_ctx)
+    if btags:
+        line += " " + " ".join(btags)
     if not show_preview:
         return line
     raw_text = card.get("text", "").strip()
@@ -363,7 +467,7 @@ def resolve_card_name(query: str, cards: dict[str, dict]) -> tuple[str | None, l
     return None, suggestions[:6]
 
 
-def format_card_detail(name: str, card: dict) -> str:
+def format_card_detail(name: str, card: dict, *, bracket_ctx: dict | None = None) -> str:
     lines = [
         f"=== {name} ===",
         f"Mana Cost: {card.get('mc') or '(none)'} (CMC {card.get('cmc', 0)})",
@@ -383,6 +487,9 @@ def format_card_detail(name: str, card: dict) -> str:
     if "exceptions" in card:
         legality_parts.append(f"exceptions:{','.join(card['exceptions'])}")
     lines.append(f"Legality: {', '.join(legality_parts)}")
+    btags = _card_bracket_tags(name, bracket_ctx)
+    if btags:
+        lines.append(f"Bracket Tags: {' '.join(btags)}")
 
     text = card.get("text", "").strip()
     if text:
@@ -408,20 +515,48 @@ def analyze_deck(
     deck_obj,
     cards: dict[str, dict],
     legality_mod,
+    *,
+    bracket: int | None = None,
+    extra_banned: tuple[str, ...] | list[str] | set[str] | frozenset[str] | None = None,
+    format_path: Path | None = None,
 ) -> dict:
-    """Validate deck via legality.validate_deck and compute color identity, curve, and types."""
+    """Validate deck via legality.validate_deck and compute bracket, color identity, curve, and types."""
+    default_bracket = 5
+    default_extra: tuple[str, ...] = ()
+    load_defaults = getattr(legality_mod, "load_format_defaults", None)
+    if callable(load_defaults):
+        default_bracket, default_extra = load_defaults(format_path)
+    target_bracket = default_bracket if bracket is None else bracket
+    target_extra = default_extra if extra_banned is None else tuple(extra_banned)
+
     legal = True
     error: str | None = None
     suggestions: list[str] = []
     try:
-        legality_mod.validate_deck(deck_obj)
+        try:
+            legality_mod.validate_deck(deck_obj, bracket=target_bracket, extra_banned=target_extra)
+        except TypeError:
+            legality_mod.validate_deck(deck_obj)
     except Exception as exc:
         legal = False
         error = str(exc)
-        # Offer close-match suggestions if the error names an unknown card.
-        if ":" in error:
+        # Offer close-match suggestions only when the error names an unknown card.
+        if ":" in error and "unknown" in error.lower():
             maybe_name = error.split(":", 1)[1].strip()
             _, suggestions = resolve_card_name(maybe_name, cards)
+
+    classify_fn = getattr(legality_mod, "classify_deck_bracket", None)
+    if callable(classify_fn) and isinstance(deck_obj, dict):
+        bracket_info = classify_fn(deck_obj)
+    else:
+        bracket_info = {
+            "min_bracket": 2,
+            "game_changers": [],
+            "fast_mana": [],
+            "mld": [],
+            "two_card_combos": [],
+            "one_card_engines": [],
+        }
 
     commanders = deck_obj.get("commanders", []) if isinstance(deck_obj, dict) else []
     main = deck_obj.get("main", {}) if isinstance(deck_obj, dict) else {}
@@ -502,6 +637,15 @@ def analyze_deck(
         "legal": legal,
         "error": error,
         "suggestions": suggestions,
+        "target_bracket": target_bracket,
+        "extra_banned": list(target_extra),
+        "estimated_bracket": bracket_info["min_bracket"],
+        "game_changers": bracket_info["game_changers"],
+        "fast_mana": bracket_info["fast_mana"],
+        "mld": bracket_info["mld"],
+        "two_card_combos": bracket_info["two_card_combos"],
+        "one_card_engines": bracket_info["one_card_engines"],
+        "bracket": bracket_info,
         "commanders": commander_info,
         "color_identity": ci_display,
         "rulebreaker": rulebreaker,
@@ -540,6 +684,18 @@ def format_deck_report(path: Path, report: dict) -> str:
     )
     if report["unknown_cards"]:
         lines.append(f"Unknown Cards: {', '.join(report['unknown_cards'])}")
+    if "estimated_bracket" in report:
+        target_b = report.get("target_bracket", 5)
+        lines.append(f"Estimated Bracket: {report['estimated_bracket']} (Target Bracket: {target_b})")
+        gcs = report.get("game_changers", [])
+        lines.append(f"Game Changers ({len(gcs)}): {', '.join(gcs) if gcs else 'none'}")
+        fms = report.get("fast_mana", [])
+        lines.append(f"Permanent Fast Mana ({len(fms)}): {', '.join(fms) if fms else 'none'}")
+        mlds = report.get("mld", [])
+        lines.append(f"Mass Land Denial ({len(mlds)}): {', '.join(mlds) if mlds else 'none'}")
+        combos = [f"{a} + {b}" for a, b in report.get("two_card_combos", [])]
+        combos.extend(f"{e} (1-card engine)" for e in report.get("one_card_engines", []))
+        lines.append(f"Detected Combos ({len(combos)}): {'; '.join(combos) if combos else 'none'}")
 
     lines.append("")
     lines.append("Type Breakdown:")
@@ -568,6 +724,7 @@ def format_deck_report(path: Path, report: dict) -> str:
 
 
 def _cmd_search(args, cards: dict[str, dict], *, commanders_only: bool) -> int:
+    ctx = _load_bracket_context(args.catalog)
     try:
         matches = filter_cards(
             cards,
@@ -580,6 +737,8 @@ def _cmd_search(args, cards: dict[str, dict], *, commanders_only: bool) -> int:
             cmc_min=args.cmc_min,
             cmc_max=args.cmc_max,
             partner=getattr(args, "partner", None),
+            max_bracket=getattr(args, "max_bracket", None),
+            bracket_ctx=ctx,
             sort_by=args.sort,
         )
     except ValueError as exc:
@@ -592,7 +751,7 @@ def _cmd_search(args, cards: dict[str, dict], *, commanders_only: bool) -> int:
         payload = {
             "total": total,
             "shown": len(shown),
-            "results": [{"name": n, **c} for n, c in shown],
+            "results": [{"name": n, **_annotate_card_json(n, c, ctx)} for n, c in shown],
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
@@ -603,11 +762,12 @@ def _cmd_search(args, cards: dict[str, dict], *, commanders_only: bool) -> int:
 
     print(f"Found {total} match{'es' if total != 1 else ''} (showing {len(shown)}):")
     for name, card in shown:
-        print(format_card_line(name, card))
+        print(format_card_line(name, card, bracket_ctx=ctx))
     return 0
 
 
 def _cmd_show(args, cards: dict[str, dict], pool: dict | None) -> int:
+    ctx = _load_bracket_context(args.catalog)
     banned = set(pool.get("banned", ())) if pool else set()
     unavailable = set(pool.get("unavailable", ())) if pool else set()
     banned_lower = {n.lower(): n for n in banned}
@@ -621,11 +781,11 @@ def _cmd_show(args, cards: dict[str, dict], pool: dict | None) -> int:
         canonical, suggestions = resolve_card_name(query, cards)
         if canonical is not None:
             card = cards[canonical]
-            found_records.append({"query": query, "name": canonical, **card})
+            found_records.append({"query": query, "name": canonical, **_annotate_card_json(canonical, card, ctx)})
             if not args.json:
                 if canonical != query:
                     print(f'(Matched "{query}" -> "{canonical}")')
-                print(format_card_detail(canonical, card))
+                print(format_card_detail(canonical, card, bracket_ctx=ctx))
                 print()
             continue
 
@@ -669,7 +829,17 @@ def _cmd_deck(args, cards: dict[str, dict]) -> int:
         return 1
 
     legality_mod = load_legality_module(args.catalog)
-    report = analyze_deck(deck_obj, cards, legality_mod)
+    try:
+        report = analyze_deck(
+            deck_obj,
+            cards,
+            legality_mod,
+            bracket=getattr(args, "bracket", None),
+            format_path=find_format_path(args.catalog),
+        )
+    except (OSError, ValueError) as exc:
+        print(f"Error reading format rules: {exc}", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
@@ -705,6 +875,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Filter to partner-capable commanders (or specify kind / exact commander name to pair with)",
     )
+    cmd_p.add_argument(
+        "--max-bracket",
+        type=int,
+        choices=(1, 2, 3, 4, 5),
+        default=None,
+        help="Exclude cards illegal in the given Commander Bracket (1..5) or season extra_banned",
+    )
     cmd_p.add_argument("--sort", choices=("cmc", "name"), default="cmc", help="Sort order")
     cmd_p.add_argument("--limit", type=int, default=25, help="Max results (0 = unlimited)")
     cmd_p.add_argument("--json", action="store_true", help="Output JSON")
@@ -717,6 +894,13 @@ def build_parser() -> argparse.ArgumentParser:
     search_p.add_argument("--name", help="Card name regex/substring filter")
     search_p.add_argument("--cmc-min", type=int, help="Minimum mana value (CMC)")
     search_p.add_argument("--cmc-max", type=int, help="Maximum mana value (CMC)")
+    search_p.add_argument(
+        "--max-bracket",
+        type=int,
+        choices=(1, 2, 3, 4, 5),
+        default=None,
+        help="Exclude cards illegal in the given Commander Bracket (1..5) or season extra_banned",
+    )
     search_p.add_argument("--sort", choices=("cmc", "name"), default="cmc", help="Sort order")
     search_p.add_argument("--limit", type=int, default=30, help="Max results (0 = unlimited)")
     search_p.add_argument("--json", action="store_true", help="Output JSON")
@@ -727,6 +911,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     deck_p = sub.add_parser("deck", help="Validate deck.json and print curve & type stats")
     deck_p.add_argument("deck_file", nargs="?", type=Path, default=Path("deck.json"))
+    deck_p.add_argument(
+        "--bracket",
+        type=int,
+        choices=(1, 2, 3, 4, 5),
+        default=None,
+        help="Validate against Commander Bracket 1..5 (defaults to rules/format.json or 5)",
+    )
     deck_p.add_argument("--json", action="store_true", help="Output JSON")
 
     return parser

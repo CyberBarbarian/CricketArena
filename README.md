@@ -20,7 +20,7 @@ python league.py rehearse .arena/trial --rounds 2
 
 - 本机已构建。新机器先按 [引擎说明](engine/README.md) 准备指定版本的独弈，安装 Python 3.12+ 和稳定版 Rust。Windows 需要 WSL2 的 Ubuntu-24.04，Linux 直接用本机。沙箱需要普通用户、可用的用户命名空间、pidfd、util-linux、mount、libseccomp.so.2、/usr/bin/python3 和标准库。Windows 项目和临时目录使用 WSL 可见的本地盘符。
 - 赛季目录包含 season.sqlite、每人独立的 work 目录、每轮 round-N 目录和网页导出。除公开看板外，按私有数据保管。日志、源码、动作记录可能包含隐藏信息。目录 .arena、.cache 和 engine/target 均被 Git 忽略。
-- 默认 [season.json](season.json) 首轮 60 分钟，此后 20 分钟，每轮 4 局。可配置为 4 的倍数。初始化后以赛季数据库中的设置为准。各家都结束并且交齐时可提前冻结。
+- 默认 [season.json](season.json) 首轮 60 分钟，此后 20 分钟，每轮 4 局。可配置为 4 的倍数（四人赛设为 24 局时无放回覆盖全部 $3! \times 4 = 24$ 种完整座次与上下家邻座排列；4/8/12/16/20 局时每组 4 局使用互不重复的环形邻座并保证每席各坐一次）。赛季配置可选 `"bracket": 1..5`（默认 `5` 无限制 cEDH；支持官方 Commander Brackets 的 Game Changers、12 张永久快费、双卡即死组合技与炸地约束）及 `"extra_banned": [...]`。初始化后以赛季数据库中的设置为准。各家都结束并且交齐时可提前冻结。
 
 ## 开发时间补偿
 
@@ -30,7 +30,7 @@ python league.py rehearse .arena/trial --rounds 2
 
 DSH、Claude Code 和 Gemini 使用每席独立的本机环回代理，转发到已配置的 HTTPS 中转。代理不跟随重定向，需能直连上游。原生 Codex 仍沿用现有登录，向本机临时接收器报告原生事件。WebSocket 时间受指标采样影响，HTTP 请求需收到响应头后才能回算起点。不要使用缺少可观测请求的席位做时间公平性结论。
 
-`window.json` 给出初始截止时间。选手用 `python arena_cli.py status` 查看当前剩余时间。组织者查看 `round-N/<player>.latency.json` 中每次请求的时间及补偿区间长度、`receipts.json` 的 `latency` 汇总，以及 `arena.py status` 的 `seat_deadlines`。实际开发耗时包含等待，`effective_seconds` 扣除补偿。延迟审计文件不包含请求正文或密钥。
+`window.json` 给出初始截止时间。选手用 `python arena_cli.py status` 查看当前剩余时间与分级配置。组织者查看 `round-N/<player>.latency.json` 中每次请求的时间、补偿区间长度与 Token 用量汇总（`input_tokens`、`cached_tokens`、`output_tokens`、`reasoning_tokens`，不落盘任何请求或响应正文）、`receipts.json` 的 `latency` 汇总，以及 `arena.py status` 的 `seat_deadlines`。结算时自动生成每轮结构化统计 `round-N/analytics.json`（淘汰顺位 1–4 名、致胜方式分类、判负与单步决策耗时、轮间换牌率与代码改动量）及跨轮汇总 `summary.csv`。实际开发耗时包含等待，`effective_seconds` 扣除补偿。延迟审计文件不包含请求正文或密钥。
 
 中转席位可在私有客户端配置中同时指定 `env_file`、`api_key_env` 与 `alternate_key_env`，后两项为该文件中两把密钥的变量名。首轮使用第一把，下一轮或平台重启该席客户端时交替选择。一次会话内保持同一把密钥，不在席位间共享备用密钥。
 
@@ -50,7 +50,7 @@ DSH 自定义 DeepSeek 路由默认沿用上游思考设置。短预算试跑可
 
 Claude 或 Gemini 因历史签名错误退出时，平台最多重启两次客户端。启用中转计时时，若 Gemini 最后一次生成请求使用流式接口且已返回 HTTP 200，随后读取上游响应时连接中断或 HTTP 报文被截断，且客户端异常退出，也可以重启。两种情况共享两次上限。新会话保留工作目录、已提交版本和原截止时间，不保证恢复未写入文件的思路。剩余时间不超过 15 秒时不重启。每轮 `receipts.json` 中的 `restarts` 是重启总数，`stream_restarts` 是其中因断流触发的次数。重试和重启都可能增加调用费用。
 
-**以下 run 命令会调用真实模型并可能计费。** 只有要实际开赛时才执行。开发阶段允许查公开资料，各客户端的联网与工具权限仍受本机设置限制。不要将此模式当作面向陌生人的隔离开发服务。
+**以下 run 命令会调用真实模型并可能计费。** 只有要实际开赛时才执行。开发阶段四家客户端统一允许检索公开资料，正式对局与练习对局时 Bot 运行在严格断网只读沙箱中。Windows 下平台通过 Job Object 托管各席客户端进程树，结束或超时时内核级清理所有派生子进程。不要将此模式当作面向陌生人的隔离开发服务。
 
 ```powershell
 python league.py run .arena/season-01 --rounds 2
@@ -60,7 +60,7 @@ python league.py run .arena/season-01 --rounds 2
 
 - 参赛目录必须包含 deck.json 与 bot/main.py。bot/ 内最多 256 个普通文件，合计不超过 8 MiB。Python 3.12 标准库，入口从 bot/ 运行。只提交牌表和 bot/ 中的程序文件。
 - 创建 SUBMIT-1 之类的本轮标记可提前保存版本，平台定期扫描并写 receipt-1.json。预留校验时间，以截止前成功入库为准。成功退出时自动提交改动过的版本。未改动时须明确提交，避免把空跑算成成绩。最后一个有效版本参赛。
-- 开发期间可独立练习。下面将 starter 放在第 0 席，对抗三家测试程序。结果不进入任何赛季。
+- 开发期间可独立练习。下面将 starter 放在第 0 席，对抗三家测试程序（在工作区内使用 `arena_cli.py practice` 或独立 `practice.py` 时，也可用 `--opponents <dir1> ...` 指定 1 至 3 个自定义假想敌目录演练针对策略）。结果不进入任何赛季。
 
 ```powershell
 python practice.py starter .arena/practice-01 --seat 0 --seed 42

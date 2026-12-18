@@ -53,6 +53,66 @@ class BudgetTest(unittest.TestCase):
         b.retry(2,at=155)
         self.assertEqual(b.report(155)["credited_seconds"],135)
 
+    def test_token_usage_cumulative_after_first_and_retry(self):
+        b = LatencyBudget(0, 900)
+        empty = b.report(0)
+        self.assertEqual(empty["tokens"], dict(
+            input_tokens=0, cached_tokens=0, output_tokens=0,
+            reasoning_tokens=0, total_tokens=0, usage_events=0,
+        ))
+        self.assertEqual(
+            set(empty),
+            {
+                "started_unix", "observed_until_unix", "base_deadline_unix",
+                "deadline_unix", "observed_seconds", "effective_seconds",
+                "threshold", "per_wait_cap", "seat_cap", "attempts",
+                "retries", "eligible_union", "credited_seconds", "tokens", "events",
+            },
+        )
+
+        # Request 1 fails (no usage), retries, emits first token, then streams usage chunks.
+        b.begin("req-1", at=0)
+        b.fail("req-1", True, at=5)
+        b.retry("req-1", at=10)
+        first_ev = b.first("req-1", at=12)
+        # Simulated cumulative SSE updates after `first()` already moved event to `_events`.
+        b.usage("req-1", input_tokens=150, cached_tokens=100, output_tokens=1)
+        b.usage("req-1", input_tokens=150, cached_tokens=100, output_tokens=45, reasoning_tokens=20)
+        b.usage(first_ev, output_tokens=60, reasoning_tokens=25)
+
+        # Request 2 had no usage fields (and rejects non-numeric/boolean values cleanly).
+        b.begin("req-2", at=20)
+        b.usage("req-2", input_tokens="SECRET_PROMPT_CANARY", cached_tokens=True)
+        b.end("req-2", at=22)
+
+        # Request 3 updates usage while still active before `first()`.
+        b.begin("req-3", at=30)
+        b.usage("req-3", input_tokens="200", cached_tokens=50, output_tokens=80, reasoning_tokens=30)
+        b.first("req-3", at=35)
+
+        rep = b.report(40)
+        self.assertEqual(rep["attempts"], 4)
+        self.assertEqual(rep["retries"], 1)
+        self.assertNotIn("usage", rep["events"][0])
+        self.assertNotIn("usage", rep["events"][2])
+        self.assertEqual(rep["events"][1]["usage"], dict(
+            input_tokens=150, cached_tokens=100, output_tokens=60, reasoning_tokens=25,
+        ))
+        self.assertEqual(rep["events"][3]["usage"], dict(
+            input_tokens=200, cached_tokens=50, output_tokens=80, reasoning_tokens=30,
+        ))
+        for ev in rep["events"]:
+            self.assertFalse(any(k.startswith("_") for k in ev))
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=350,
+            cached_tokens=150,
+            output_tokens=140,
+            reasoning_tokens=55,
+            total_tokens=490,
+            usage_events=2,
+        ))
+        self.assertNotIn("SECRET_PROMPT_CANARY", json.dumps(rep))
+
 
 class LiveDeadlineTest(unittest.IsolatedAsyncioTestCase):
     async def test_actual_submission_after_base_deadline(self):

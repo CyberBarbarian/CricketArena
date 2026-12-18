@@ -1,4 +1,5 @@
 import io
+import itertools
 import json
 import shutil
 import tempfile
@@ -8,6 +9,7 @@ from contextlib import redirect_stderr
 from unittest.mock import patch
 
 from arena import ROOT, main, read, set_extension
+from legality import RULES_ID, rules_id_for
 
 
 class Season(unittest.TestCase):
@@ -146,3 +148,95 @@ class Season(unittest.TestCase):
         self.assertEqual(read(stage / "decks.json"), [plan["decks"][p] for p in game["seats"]])
         result["plan_id"] = plan["plan_id"]
         self.reject("wrong plan", "publish", 2, path)
+
+    def test_season_bracket_and_extra_banned(self):
+        base_cfg = read(ROOT / "season.json")
+        for bad_patch, reason in (
+            ({"bracket": 0}, "bracket 1..5"),
+            ({"bracket": 6}, "bracket 1..5"),
+            ({"bracket": True}, "bracket 1..5"),
+            ({"bracket": "3"}, "bracket 1..5"),
+            ({"extra_banned": "Sol Ring"}, "extra_banned"),
+            ({"extra_banned": [""]}, "extra_banned"),
+            ({"extra_banned": [" Sol Ring "]}, "extra_banned"),
+        ):
+            bad_db = self.root / f"bad-{ abs(hash(json.dumps(bad_patch))) }.sqlite"
+            bad_cfg = self.root / "bad_cfg.json"
+            bad_cfg.write_text(json.dumps({**base_cfg, **bad_patch}), encoding="utf-8")
+            with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                main(["--db", str(bad_db), "init", "--config", str(bad_cfg)])
+            self.assertIn(reason, err.getvalue())
+
+        b3_root = self.root / "b3"
+        b3_root.mkdir()
+        self.db = b3_root / "season.sqlite"
+        cfg_path = b3_root / "season.json"
+        cfg = {**base_cfg, "bracket": 3, "extra_banned": ["Sol Ring"]}
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.cli("init", "--config", cfg_path)
+        self.cli("open")
+
+        # Reject extra_banned card (Sol Ring) and Bracket-3-illegal cards (Ancient Tomb, Armageddon).
+        for bad_cards, expected_err in (
+            ({"Sol Ring": 1, "Plains": 98}, "banned in this season: Sol Ring"),
+            ({"Ancient Tomb": 1, "Plains": 98}, "Bracket 3 forbids Permanent Fast Mana"),
+            ({"Armageddon": 1, "Plains": 98}, "Bracket 3 forbids Mass Land Denial"),
+        ):
+            (self.folder / "deck.json").write_text(
+                json.dumps({"commanders": ["Isamaru, Hound of Konda"], "main": bad_cards}),
+                encoding="utf-8",
+            )
+            self.reject(expected_err, "submit", 1, self.players[0], self.folder)
+
+        # Legal Bracket 3 deck (2 non-Fast-Mana Game Changers, no Sol Ring) succeeds and freezes cleanly.
+        (self.folder / "deck.json").write_text(
+            json.dumps({
+                "commanders": ["Isamaru, Hound of Konda"],
+                "main": {"Smothering Tithe": 1, "Enlightened Tutor": 1, "Plains": 97},
+            }),
+            encoding="utf-8",
+        )
+        for p in self.players:
+            self.cli("submit", 1, p, self.folder)
+        plan = self.cli("freeze", 1, "--early")
+        self.assertEqual(plan["bracket"], 3)
+        self.assertEqual(plan["extra_banned"], ["Sol Ring"])
+        self.assertEqual(plan["rules_id"], rules_id_for(3, ["Sol Ring"]))
+        self.assertNotEqual(plan["rules_id"], RULES_ID)
+
+    def test_balanced_24_permutation_seat_rotation(self):
+        base_cfg = read(ROOT / "season.json")
+        rot_root = self.root / "rot24"
+        rot_root.mkdir()
+        self.db = rot_root / "season.sqlite"
+        cfg_path = rot_root / "season.json"
+        cfg_path.write_text(json.dumps({**base_cfg, "games_per_round": 24}), encoding="utf-8")
+        players = self.cli("init", "--config", cfg_path)["players"]
+        self.cli("open")
+        for p in players:
+            self.cli("submit", 1, p, self.folder)
+        plan = self.cli("freeze", 1, "--early")
+        self.assertEqual(len(plan["games"]), 24)
+        self.assertEqual(plan["rules_id"], RULES_ID)
+        self.assertNotIn("bracket", plan)
+
+        # All 4! = 24 permutations appear once each across the 24 games.
+        seatings = [tuple(g["seats"]) for g in plan["games"]]
+        self.assertEqual(len(set(seatings)), 24)
+        self.assertEqual(set(seatings), set(itertools.permutations(players)))
+
+        # Every 4-game block gives every player seats 0, 1, 2, 3 once each, and uses a distinct cyclic necklace.
+        p0 = players[0]
+        block_necklaces = []
+        for block in range(6):
+            chunk = plan["games"][block * 4 : (block + 1) * 4]
+            for p in players:
+                self.assertEqual(sorted(g["seats"].index(p) for g in chunk), [0, 1, 2, 3])
+            canonical_orders = set()
+            for g in chunk:
+                seats = g["seats"]
+                idx = seats.index(p0)
+                canonical_orders.add(tuple(seats[idx:] + seats[:idx]))
+            self.assertEqual(len(canonical_orders), 1)
+            block_necklaces.append(next(iter(canonical_orders)))
+        self.assertEqual(len(set(block_necklaces)), 6)

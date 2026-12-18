@@ -269,6 +269,57 @@ class CardSearchFilterTests(unittest.TestCase):
         self.assertNotIn("Thrasios, Triton Hero", friends_forever)
         self.assertEqual(typo_partners, [])
 
+    def test_bracket_tags_and_max_bracket_filters(self):
+        self.assertIn(
+            "[GC: Fast Mana]",
+            card_search.format_card_line("Ancient Tomb", self.cards["Ancient Tomb"], show_preview=False),
+        )
+        self.assertIn(
+            "[GC: Tutors]",
+            card_search.format_card_line("Demonic Tutor", self.cards["Demonic Tutor"], show_preview=False),
+        )
+        self.assertIn(
+            "[MLD]",
+            card_search.format_card_line("Armageddon", self.cards["Armageddon"], show_preview=False),
+        )
+        winter_line = card_search.format_card_line("Winter Orb", self.cards["Winter Orb"], show_preview=False)
+        self.assertIn("[GC: Disruption]", winter_line)
+        self.assertIn("[MLD]", winter_line)
+        self.assertNotIn(
+            "[GC:",
+            card_search.format_card_line("Sol Ring", self.cards["Sol Ring"], show_preview=False),
+        )
+        self.assertIn(
+            "Bracket Tags: [GC: Fast Mana]",
+            card_search.format_card_detail("Ancient Tomb", self.cards["Ancient Tomb"]),
+        )
+
+        # Bracket 3 excludes Permanent Fast Mana, MLD, and Hermit Druid, but retains regular Game Changers.
+        b3_cards = dict(card_search.filter_cards(self.cards, max_bracket=3))
+        self.assertIn("Sol Ring", b3_cards)
+        self.assertIn("Rhystic Study", b3_cards)
+        self.assertIn("Demonic Tutor", b3_cards)
+        self.assertNotIn("Ancient Tomb", b3_cards)
+        self.assertNotIn("Mana Vault", b3_cards)
+        self.assertNotIn("Armageddon", b3_cards)
+        self.assertNotIn("Winter Orb", b3_cards)
+        self.assertNotIn("Hermit Druid", b3_cards)
+
+        b3_commanders = dict(card_search.filter_cards(self.cards, commanders_only=True, max_bracket=3))
+        self.assertIn("Grand Arbiter Augustin IV", b3_commanders)
+        self.assertNotIn("Hokori, Dust Drinker", b3_commanders)
+
+        # Bracket 2 additionally excludes all Game Changers.
+        b2_cards = dict(card_search.filter_cards(self.cards, max_bracket=2, extra_banned=["Sol Ring"]))
+        self.assertNotIn("Sol Ring", b2_cards)
+        self.assertNotIn("Rhystic Study", b2_cards)
+        self.assertNotIn("Demonic Tutor", b2_cards)
+        self.assertIn("Isamaru, Hound of Konda", b2_cards)
+
+        b2_commanders = dict(card_search.filter_cards(self.cards, commanders_only=True, max_bracket=2))
+        self.assertNotIn("Grand Arbiter Augustin IV", b2_commanders)
+        self.assertIn("Isamaru, Hound of Konda", b2_commanders)
+
 
 class CardSearchCLITests(unittest.TestCase):
     @classmethod
@@ -415,6 +466,84 @@ class CardSearchCLITests(unittest.TestCase):
         self.assertEqual(bad_res.returncode, 1)
         self.assertIn("Status: ILLEGAL", bad_res.stdout)
         self.assertIn("Sol Ring", bad_res.stdout)
+
+    def test_bracket_cli_search_show_and_deck_report(self):
+        # JSON annotations on search and show.
+        s_json = self.run_cli("search", "--name", "^Ancient Tomb$", "--json")
+        self.assertEqual(s_json.returncode, 0, s_json.stderr)
+        row = json.loads(s_json.stdout)["results"][0]
+        self.assertEqual(row["name"], "Ancient Tomb")
+        self.assertIs(row["game_changer"], True)
+        self.assertIs(row["fast_mana"], True)
+        self.assertIn("[GC: Fast Mana]", row["bracket_tags"])
+
+        s_text = self.run_cli("search", "--name", "^Demonic Tutor$")
+        self.assertEqual(s_text.returncode, 0, s_text.stderr)
+        self.assertIn("[GC: Tutors]", s_text.stdout)
+
+        show_res = self.run_cli("show", "Armageddon", "--json")
+        self.assertEqual(show_res.returncode, 0, show_res.stderr)
+        arm = json.loads(show_res.stdout)["found"][0]
+        self.assertIs(arm["game_changer"], False)
+        self.assertIs(arm["fast_mana"], False)
+        self.assertIs(arm["mld"], True)
+
+        # --max-bracket CLI filtering and rules/format.json season defaults.
+        fmt_path = self.ws / "rules" / "format.json"
+        try:
+            fmt_path.write_text(
+                json.dumps({"bracket": 3, "extra_banned": ["Sol Ring"]}),
+                encoding="utf-8",
+            )
+            b3_search = self.run_cli("search", "--ci", "U", "--name", "^(Sol Ring|Rhystic Study|Ancient Tomb)$", "--max-bracket", "3", "--json")
+            self.assertEqual(b3_search.returncode, 0, b3_search.stderr)
+            b3_names = [r["name"] for r in json.loads(b3_search.stdout)["results"]]
+            self.assertEqual(b3_names, ["Rhystic Study"])
+
+            b2_search = self.run_cli("search", "--ci", "U", "--name", "^(Sol Ring|Rhystic Study|Counterspell)$", "--max-bracket", "2", "--json")
+            self.assertEqual(b2_search.returncode, 0, b2_search.stderr)
+            b2_names = [r["name"] for r in json.loads(b2_search.stdout)["results"]]
+            self.assertEqual(b2_names, ["Counterspell"])
+
+            b2_cmd = self.run_cli("commanders", "--ci", "WU", "--name", "^Grand Arbiter Augustin IV$", "--max-bracket", "2", "--json")
+            self.assertEqual(b2_cmd.returncode, 0, b2_cmd.stderr)
+            self.assertEqual(json.loads(b2_cmd.stdout)["results"], [])
+
+            # Deck report with season format.json (bracket 3 + extra_banned Sol Ring) and explicit --bracket override.
+            b3_deck = {
+                "commanders": ["Talrand, Sky Summoner"],
+                "main": {"Rhystic Study": 1, "Mystical Tutor": 1, "Island": 97},
+            }
+            b3_path = self.ws / "b3_deck.json"
+            b3_path.write_text(json.dumps(b3_deck), encoding="utf-8")
+
+            ok_b3 = self.run_cli("deck", "b3_deck.json")
+            self.assertEqual(ok_b3.returncode, 0, ok_b3.stderr)
+            self.assertIn("Status: LEGAL", ok_b3.stdout)
+            self.assertIn("Estimated Bracket: 3 (Target Bracket: 3)", ok_b3.stdout)
+            self.assertIn("Game Changers (2): Mystical Tutor, Rhystic Study", ok_b3.stdout)
+            self.assertIn("Permanent Fast Mana (0): none", ok_b3.stdout)
+
+            fail_b2 = self.run_cli("deck", "b3_deck.json", "--bracket", "2")
+            self.assertEqual(fail_b2.returncode, 1)
+            self.assertIn("Status: ILLEGAL (Bracket 2 forbids Game Changers", fail_b2.stdout)
+            self.assertNotIn("Did you mean:", fail_b2.stdout)
+
+            banned_sol = {
+                "commanders": ["Isamaru, Hound of Konda"],
+                "main": {"Sol Ring": 1, "Plains": 98},
+            }
+            sol_path = self.ws / "sol_deck.json"
+            sol_path.write_text(json.dumps(banned_sol), encoding="utf-8")
+            fail_sol = self.run_cli("deck", "sol_deck.json", "--json")
+            self.assertEqual(fail_sol.returncode, 1)
+            sol_rep = json.loads(fail_sol.stdout)
+            self.assertFalse(sol_rep["legal"])
+            self.assertIn("banned in this season: Sol Ring", sol_rep["error"])
+            self.assertEqual(sol_rep["estimated_bracket"], 2)
+        finally:
+            if fmt_path.exists():
+                fmt_path.unlink()
 
     def test_starter_readme_self_contained(self):
         readme = (ROOT / "starter" / "README.md").read_text(encoding="utf-8")

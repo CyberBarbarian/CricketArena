@@ -2,6 +2,7 @@
 import argparse
 import base64
 import hashlib
+import itertools
 import json
 import re
 import secrets
@@ -126,6 +127,13 @@ def execute(db, args):
         check(all(positive(cfg[k]) for k in ("initial_minutes", "revision_minutes", "games_per_round"))
               and cfg["games_per_round"] % len(players) == 0,
               f"check minutes and games (multiples of {len(players)})")
+        if "bracket" in cfg:
+            check(type(cfg["bracket"]) is int and 1 <= cfg["bracket"] <= 5, "expected bracket 1..5")
+        if "extra_banned" in cfg:
+            extra_banned = cfg["extra_banned"]
+            check(isinstance(extra_banned, list) and
+                  all(isinstance(s, str) and s.strip() == s and s for s in extra_banned),
+                  "expected extra_banned list of card names")
         db.execute("INSERT INTO season VALUES (?)", (encode(cfg).decode(),))
         return cfg
     check(row, "run init first")
@@ -198,7 +206,11 @@ def execute(db, args):
         check(not current["plan"] and not current["report"] and args.player in players, "closed or unknown player")
         data = package(args.folder)
         from legality import validate_deck
-        validate_deck(json.loads(data)["deck"])
+        validate_deck(
+            json.loads(data)["deck"],
+            bracket=cfg.get("bracket", 5),
+            extra_banned=cfg.get("extra_banned", ()),
+        )
         compile(base64.b64decode(json.loads(data)["files"]["main.py"]), "main.py", "exec")
         received = time.time()
         check(received < deadlines[args.player], "deadline passed")
@@ -214,18 +226,40 @@ def execute(db, args):
         check(len(latest) == seat_count, f"need {words.get(seat_count, seat_count)} submissions")
         check(time.time() >= closes or args.early, "deadline pending")
         decks = {p: json.loads(r["payload"])["deck"] for p, r in latest.items()}
-        from legality import RULES_ID, validate_deck
+        from legality import rules_id_for, validate_deck
+        bracket = cfg.get("bracket", 5)
+        extra_banned = cfg.get("extra_banned", ())
         for deck in decks.values():
-            validate_deck(deck)
+            validate_deck(deck, bracket=bracket, extra_banned=extra_banned)
+        rng = secrets.SystemRandom()
+        base_necklaces = [[players[0], *perm] for perm in itertools.permutations(players[1:])]
+        batch_games = len(base_necklaces) * seat_count
         games = []
+        necklaces = []
+        order = []
+        shifts = []
         for i in range(cfg["games_per_round"]):
+            if i % batch_games == 0:
+                necklaces = base_necklaces.copy()
+                rng.shuffle(necklaces)
             if i % seat_count == 0:
-                order = players.copy()
-                secrets.SystemRandom().shuffle(order)
-            j = i % seat_count
-            games.append({"id": f"r{n}-g{i+1}", "seats": order[j:] + order[:j],
+                order = necklaces[(i // seat_count) % len(necklaces)]
+                shifts = list(range(seat_count))
+                rng.shuffle(shifts)
+            s = shifts[i % seat_count]
+            games.append({"id": f"r{n}-g{i+1}", "seats": order[s:] + order[:s],
                           "seed": secrets.randbits(53)})
-        plan = {"round": n, "entries": hashes, "decks": decks, "games": games, "rules_id": RULES_ID}
+        plan = {
+            "round": n,
+            "entries": hashes,
+            "decks": decks,
+            "games": games,
+            "rules_id": rules_id_for(bracket, extra_banned),
+        }
+        if "bracket" in cfg:
+            plan["bracket"] = bracket
+        if cfg.get("extra_banned"):
+            plan["extra_banned"] = list(extra_banned)
         plan["plan_id"] = hashlib.sha256(encode(plan)).hexdigest()
         db.execute("UPDATE rounds SET plan=? WHERE id=?", (encode(plan).decode(), n))
         return plan

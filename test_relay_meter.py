@@ -167,3 +167,180 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(output.feed(b"data: " + json.dumps(data).encode()+b"\r\n\r\n"))
         self.assertFalse(output.feed(b'event: content_block_delta\r\ndata: {"type":"content_block_delta",'))
         self.assertTrue(output.feed(b'"delta":{"thinking":"x"}}\r\n\r\n'))
+
+    async def test_openai_and_deepseek_sse_and_json_usage(self):
+        import time
+        budget = self.meter.budget = LatencyBudget(time.time(), time.time() + 900)
+        secret_prompt = "PROMPT_SECRET_CANARY_9182"
+        secret_reply = "RESPONSE_SECRET_CANARY_7364"
+
+        # 1. OpenAI streaming SSE with intermediate `usage: null` and final usage chunk.
+        sse = (
+            b'data: {"choices":[{"delta":{"role":"assistant"}}],"usage":null}\n\n'
+            + f'data: {{"choices":[{{"delta":{{"content":"{secret_reply}"}}}}],"usage":null}}\n\n'.encode()
+            + b'data: {"choices":[],"usage":{"prompt_tokens":320,"prompt_tokens_details":{"cached_tokens":256},'
+            b'"completion_tokens":95,"completion_tokens_details":{"reasoning_tokens":64}}}\n\n'
+            b'data: [DONE]\n\n'
+        )
+        req_body = json.dumps({"messages": [{"role": "user", "content": secret_prompt}]}).encode()
+        await self.reply("/v1/chat/completions", req_body, 200, sse)
+
+        # 2. DeepSeek non-streaming JSON with `prompt_cache_hit_tokens` and top-level `reasoning_tokens`.
+        ds_json = json.dumps({
+            "choices": [{"message": {"role": "assistant", "content": secret_reply, "reasoning_content": "think"}}],
+            "usage": {
+                "prompt_tokens": 180,
+                "prompt_cache_hit_tokens": 128,
+                "completion_tokens": 40,
+                "reasoning_tokens": 15,
+            },
+        }).encode()
+        await self.reply("/v1/chat/completions", req_body, 200, ds_json)
+
+        rep = budget.report()
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=500,
+            cached_tokens=384,
+            output_tokens=135,
+            reasoning_tokens=79,
+            total_tokens=635,
+            usage_events=2,
+        ))
+        serialized = json.dumps(rep)
+        self.assertNotIn(secret_prompt, serialized)
+        self.assertNotIn(secret_reply, serialized)
+
+    async def test_anthropic_streaming_and_non_streaming_usage(self):
+        import time
+        budget = self.meter.budget = LatencyBudget(time.time(), time.time() + 900)
+        secret_text = "ANTHROPIC_SECRET_BODY_5544"
+
+        # 1. Anthropic SSE: `message_start` (uncached + cache_read + cache_creation) + `message_delta` (`output_tokens`).
+        reader, _ = await self.open("/v1/messages", json.dumps({"messages": [secret_text]}).encode())
+        _, _, writer = await asyncio.wait_for(self.requests.get(), 2)
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+            b'event: message_start\n'
+            b'data: {"type":"message_start","message":{"usage":{"input_tokens":30,'
+            b'"cache_creation_input_tokens":70,"cache_read_input_tokens":400,"output_tokens":1}}}\n\n'
+        )
+        await writer.drain()
+        writer.write(
+            b'event: content_block_delta\n'
+            + f'data: {{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{secret_text}"}}}}\n\n'.encode()
+        )
+        await writer.drain()
+        writer.write(
+            b'event: message_delta\n'
+            b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":88}}\n\n'
+            b'event: message_stop\n'
+            b'data: {"type":"message_stop"}\n\n'
+        )
+        await writer.drain()
+        writer.close()
+        await asyncio.wait_for(reader.read(), 2)
+
+        # 2. Anthropic non-streaming JSON.
+        non_stream = json.dumps({
+            "type": "message",
+            "content": [{"type": "text", "text": secret_text}],
+            "usage": {
+                "input_tokens": 50,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 150,
+                "output_tokens": 22,
+            },
+        }).encode()
+        await self.reply("/v1/messages", b"{}", 200, non_stream)
+
+        rep = budget.report()
+        self.assertEqual(rep["events"][0]["usage"], dict(
+            input_tokens=500, cached_tokens=400, output_tokens=88, reasoning_tokens=0,
+        ))
+        self.assertEqual(rep["events"][1]["usage"], dict(
+            input_tokens=200, cached_tokens=150, output_tokens=22, reasoning_tokens=0,
+        ))
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=700,
+            cached_tokens=550,
+            output_tokens=110,
+            reasoning_tokens=0,
+            total_tokens=810,
+            usage_events=2,
+        ))
+        self.assertNotIn(secret_text, json.dumps(rep))
+
+    async def test_gemini_cumulative_sse_no_double_count_and_non_streaming(self):
+        import time
+        budget = self.meter.budget = LatencyBudget(time.time(), time.time() + 900)
+        secret_thought = "GEMINI_THOUGHT_CANARY_1122"
+
+        # Gemini emits cumulative `usageMetadata` on every SSE chunk; must never double-count!
+        reader, _ = await self.open("/v1beta/models/gemini-pro:streamGenerateContent?alt=sse")
+        _, _, writer = await asyncio.wait_for(self.requests.get(), 2)
+        chunks = [
+            {"candidates": [{"content": {"parts": [{"text": secret_thought, "thought": True}]}}],
+             "usageMetadata": {"promptTokenCount": 400, "cachedContentTokenCount": 300, "thoughtsTokenCount": 20}},
+            {"candidates": [{"content": {"parts": [{"text": "part 1"}]}}],
+             "usageMetadata": {"promptTokenCount": 400, "cachedContentTokenCount": 300,
+                               "candidatesTokenCount": 15, "thoughtsTokenCount": 35}},
+            {"candidates": [{"content": {"parts": [{"text": " part 2"}]}, "finishReason": "STOP"}],
+             "usageMetadata": {"promptTokenCount": 400, "cachedContentTokenCount": 300,
+                               "candidatesTokenCount": 42, "thoughtsTokenCount": 35, "totalTokenCount": 477}},
+        ]
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        for c in chunks:
+            writer.write(b"data: " + json.dumps(c).encode() + b"\n\n")
+            await writer.drain()
+        writer.close()
+        await asyncio.wait_for(reader.read(), 2)
+
+        # Non-streaming `:generateContent` JSON.
+        await self.reply(
+            "/v1beta/models/gemini-pro:generateContent",
+            b"{}",
+            200,
+            json.dumps({
+                "candidates": [{"content": {"parts": [{"text": "done"}]}}],
+                "usageMetadata": {
+                    "promptTokenCount": 100,
+                    "cachedContentTokenCount": 25,
+                    "candidatesTokenCount": 18,
+                    "thoughtsTokenCount": 5,
+                },
+            }).encode(),
+        )
+
+        rep = budget.report()
+        self.assertEqual(rep["events"][0]["usage"], dict(
+            input_tokens=400, cached_tokens=300, output_tokens=42, reasoning_tokens=35,
+        ))
+        self.assertEqual(rep["events"][1]["usage"], dict(
+            input_tokens=100, cached_tokens=25, output_tokens=18, reasoning_tokens=5,
+        ))
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=500,
+            cached_tokens=325,
+            output_tokens=60,
+            reasoning_tokens=40,
+            total_tokens=560,
+            usage_events=2,
+        ))
+        self.assertNotIn(secret_thought, json.dumps(rep))
+
+    def test_sse_discards_frames_without_accumulating_memory(self):
+        captured = []
+        output = _Output(captured.append)
+        for i in range(50):
+            frame = b'data: {"choices":[{"delta":{"content":"' + (b"x" * 4096) + b'"}}]}\n\n'
+            self.assertTrue(output.feed(frame))
+            self.assertEqual(len(output.buffer), 0)
+            self.assertEqual(len(output.fields), 0)
+        self.assertEqual(captured, [])
+        self.assertFalse(output.feed(
+            b'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":50}}\n\n',
+            eof=True,
+        ))
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0]["input_tokens"], 10)
+        self.assertEqual(captured[0]["output_tokens"], 50)

@@ -3,8 +3,10 @@ Never launches a paid client on import.
 """
 import asyncio
 import base64
+import ctypes
 import hashlib
 import hmac
+import inspect
 import json
 import ntpath
 import os
@@ -28,7 +30,7 @@ from latency import LatencyBudget
 CLIENTS = ROOT / ".cache" / "clients"
 TASK = "Read TASK.md in this directory. Complete the contest entry in this workspace. Follow its submission instructions."
 
-_MAX_HTTP_BODY = 14 * 1024 * 1024
+_MAX_HTTP_BODY = 48 * 1024 * 1024
 _MAX_PRACTICE_QUEUE = 4
 _MAX_SYNC_FILE_BYTES = LIMIT
 _MAX_SYNC_TOTAL_BYTES = 32 * 1024 * 1024
@@ -196,6 +198,144 @@ def _infer_seats_count(home: Path, window: dict | None = None, default: int = 4)
         except (sqlite3.Error, ValueError, KeyError, OSError):
             pass
     return default
+
+
+def _infer_season_format(home: Path) -> tuple[int, tuple[str, ...]]:
+    cfg = None
+    db_path = home / "season.sqlite"
+    if db_path.is_file():
+        try:
+            with closing(sqlite3.connect(db_path)) as conn:
+                row = conn.execute("SELECT config FROM season").fetchone()
+                if row:
+                    cfg = json.loads(row[0])
+        except (sqlite3.Error, ValueError, KeyError, OSError):
+            cfg = None
+    if cfg is None and (home / "config.json").is_file():
+        try:
+            cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = None
+    if not isinstance(cfg, dict):
+        return 5, ()
+    raw_b = cfg.get("bracket", 5)
+    bracket = raw_b if type(raw_b) is int and 1 <= raw_b <= 5 else 5
+    raw_eb = cfg.get("extra_banned") or ()
+    extra = tuple(s for s in raw_eb if isinstance(s, str) and s.strip()) if isinstance(raw_eb, list) else ()
+    return bracket, extra
+
+
+def _validate_deck_with_format(deck: dict, bracket: int = 5, extra_banned: tuple[str, ...] = ()):
+    from legality import validate_deck
+    params = inspect.signature(validate_deck).parameters
+    if "bracket" in params:
+        validate_deck(deck, bracket=bracket, extra_banned=extra_banned)
+    else:
+        if extra_banned:
+            banned_set = set(extra_banned)
+            used = [*deck.get("commanders", ()), *(deck.get("main") or {}).keys()]
+            for card_name in used:
+                if card_name in banned_set:
+                    raise ValueError(f"banned in this season: {card_name}")
+        validate_deck(deck)
+
+
+class _WinJobObject:
+    """Kernel-enforced Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE."""
+
+    _k32 = None
+    _EXT = None
+
+    @classmethod
+    def _init_api(cls):
+        if cls._k32 is not None:
+            return cls._k32, cls._EXT
+        import ctypes.wintypes as wt
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class BASIC(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wt.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wt.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wt.DWORD),
+                ("SchedulingClass", wt.DWORD),
+            ]
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("r_op", "w_op", "o_op", "r_tr", "w_tr", "o_tr")]
+
+        class EXT(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", BASIC),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
+        k32.CreateJobObjectW.restype = wt.HANDLE
+        k32.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+        k32.SetInformationJobObject.restype = wt.BOOL
+        k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        k32.OpenProcess.restype = wt.HANDLE
+        k32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+        k32.AssignProcessToJobObject.restype = wt.BOOL
+        k32.TerminateJobObject.argtypes = [wt.HANDLE, wt.UINT]
+        k32.TerminateJobObject.restype = wt.BOOL
+        k32.CloseHandle.argtypes = [wt.HANDLE]
+        k32.CloseHandle.restype = wt.BOOL
+        cls._k32, cls._EXT = k32, EXT
+        return k32, EXT
+
+    def __init__(self, handle):
+        self._handle = handle
+        self._lock = threading.Lock()
+
+    @classmethod
+    def attach(cls, pid: int) -> "_WinJobObject | None":
+        if os.name != "nt" or not pid:
+            return None
+        try:
+            k32, EXT = cls._init_api()
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                return None
+            info = EXT()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                k32.CloseHandle(job)
+                return None
+            hp = k32.OpenProcess(0x0101, False, int(pid))  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+            if not hp:
+                k32.CloseHandle(job)
+                return None
+            try:
+                ok = bool(k32.AssignProcessToJobObject(job, hp))
+            finally:
+                k32.CloseHandle(hp)
+            if not ok:
+                k32.CloseHandle(job)
+                return None
+            return cls(job)
+        except Exception:
+            return None
+
+    def close(self):
+        with self._lock:
+            h = self._handle
+            self._handle = None
+        if h:
+            k32, _ = self._init_api()
+            k32.TerminateJobObject(h, 1)
+            k32.CloseHandle(h)
 
 
 def _scrub_error(message: str, extra_paths=()) -> str:
@@ -581,6 +721,10 @@ def command(spec):
         "workspace-write",
         "-c",
         'approval_policy="never"',
+        "-c",
+        "sandbox_workspace_write.network_access=true",
+        "-c",
+        'web_search="live"',
         *(["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []),
     ]
     commands = {
@@ -593,7 +737,7 @@ def command(spec):
                 "--permission-mode",
                 "acceptEdits",
                 "--allowedTools",
-                "Bash,Read,Edit,Write,Glob,Grep",
+                "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
                 "--no-session-persistence",
                 "--safe-mode",
                 "-p",
@@ -725,15 +869,31 @@ def _extract_frozen_snapshots(home: Path, player: str, number: int, folder: Path
             }))
 
 
-def _render_task_md(player: str, number: int, seats_count: int) -> str:
+def _render_task_md(
+    player: str,
+    number: int,
+    seats_count: int,
+    *,
+    bracket: int = 5,
+    extra_banned: tuple[str, ...] = (),
+) -> str:
     fmt_label = "two-player 1v1 Magic Commander (EDH)" if seats_count == 2 else f"{seats_count}-player Magic Commander (EDH)"
     seat_range = f"0..{seats_count - 1}"
+    bracket_desc = {
+        1: "Bracket 1 (Exhibition): 0 Game Changers, 0 Permanent Fast Mana, no 2-card win/infinite combos, no Mass Land Denial.",
+        2: "Bracket 2 (Battlecruiser): 0 Game Changers, 0 Permanent Fast Mana, no 2-card win/infinite combos, no Mass Land Denial.",
+        3: "Bracket 3 (Clash): <= 3 Game Changers, 0 Permanent Fast Mana, no 2-card win/infinite combos, no Mass Land Denial.",
+        4: "Bracket 4 (High-Power): <= 6 Game Changers (<= 3 Permanent Fast Mana).",
+        5: "Bracket 5 (Unlimited / cEDH): all legal Commander pool cards permitted.",
+    }.get(bracket, f"Bracket {bracket}")
+    ban_line = f"\n- Season extra banned cards: {', '.join(extra_banned)}" if extra_banned else ""
     prior_section = ""
     if number > 1:
         prior_section = f"""
 ## Multi-Round Review & Frozen Recovery
 - `review.json` contains prior round public results, decklists, public game logs, and sampled board `timelines`.
 - `frozen/round-{number - 1}/deck.json` and `frozen/round-{number - 1}/bot/` contain your exact frozen submission from round {number - 1}. You can inspect, diff, or restore from it at any time.
+- You can create local sparring subdirectories inside this workspace (e.g. `sparring/opp1/deck.json` and `sparring/opp1/bot/`) modeled after public `review.json` opponent decks and test counterplay via `python arena_cli.py practice --seed 42 --seat 0 --opponents sparring/opp1`.
 """
     return f"""# CricketArena · Round {number} · {player}
 
@@ -750,9 +910,10 @@ take minutes to finish. Unfinished tool calls at the deadline are lost.
 ## Rules & Runtime Constraints
 - Read `README.md` for the `protocol: 1` JSON Lines interface and `sdk.py` helpers (`sdk_reference.py` always holds the clean reference SDK).
 - Construct a legal 100-card Commander deck in `deck.json` (`commanders` + `main`).
+- Active season tier: **{bracket_desc}**{ban_line}
 - Implement your bot in `bot/main.py` using **Python 3.12 standard library only**.
 - On Windows, avoid writing a UTF-8 BOM into `.py` files (prefer Python `Path.write_text(..., encoding="utf-8")` instead of PowerShell 5.1 `Set-Content -Encoding UTF8`).
-- During formal matches and practice games, your bot runs in an offline, read-only Linux sandbox (no network, no filesystem writes, strict CPU/memory/step limits).
+- Public web search and online MTG documentation lookup are permitted during this development window. During formal matches and practice games, your bot runs in an offline, read-only Linux sandbox (no network, no filesystem writes, strict CPU/memory/step limits).
 - Work strictly inside this workspace directory. Do not attempt to inspect other contestants or organizer files. Do not place secrets or unrelated files inside `bot/`.
 
 ## Offline Card Catalog & Deck Tools
@@ -774,7 +935,8 @@ Use `python arena_cli.py status` for your current deadline, including any API la
 - Validate deck legality, package limits, and Python syntax: `python arena_cli.py check`
 - Run an isolated {seats_count}-seat practice game (`--seat` in `{seat_range}`):
   `python arena_cli.py practice --seed 42 --seat 0 --save practice-result.json`
-  Practice runs in the exact match sandbox against **bundled tribal fixture bots** (for baseline stability testing and debugging) and returns `public_log` plus candidate-only `diagnostics` (including captured bot `stderr`, your seat's `candidate_actions`, and exact engine `fault` / rejection details if your bot faults).
+  You may also pass `--opponents <dir1> ...` (1 to {seats_count - 1} subdirectories inside your workspace, each containing `deck.json` and `bot/`) to spar against your own simulated opponent archetypes or prior versions; unallocated seats default to bundled tribal fixture bots.
+  Practice returns `public_log` plus candidate-only `diagnostics` (including captured bot `stderr`, your seat's `candidate_actions`, and exact engine `fault` / rejection details if your bot faults).
   **Important**: Formal tournament matches pair you against the **other live contestant(s) in the season** (who design arbitrary Commander decks and custom bots), NOT the bundled fixture bots — build a strong general deck and bot rather than overfitting solely to fixture tribes.
 - Submit your current `deck.json` and `bot/`: `python arena_cli.py submit`
   You may also write an empty `SUBMIT-{number}` file as a fallback trigger; check `receipt-{number}.json` for the recorded `sha256` or error.
@@ -788,6 +950,7 @@ Use `python arena_cli.py status` for your current deadline, including any API la
 def prepare(home, player, number, previous, *, seats_count=None):
     home = Path(home)
     seats = _infer_seats_count(home) if seats_count is None else int(seats_count)
+    bracket, extra_banned = _infer_season_format(home)
     folder = home / "work" / player
     is_new = not folder.exists()
     if is_new:
@@ -796,6 +959,11 @@ def prepare(home, player, number, previous, *, seats_count=None):
     shutil.copyfile(ROOT / "rules/pool.json", folder / "rules/pool.json")
     if (ROOT / "rules/cards.json").is_file():
         shutil.copyfile(ROOT / "rules/cards.json", folder / "rules/cards.json")
+    fmt_file = folder / "rules/format.json"
+    if bracket != 5 or extra_banned:
+        fmt_file.write_bytes(encode({"bracket": bracket, "extra_banned": list(extra_banned)}))
+    else:
+        fmt_file.unlink(missing_ok=True)
     shutil.copyfile(ROOT / "legality.py", folder / "legality.py")
     shutil.copyfile(ROOT / "starter/README.md", folder / "README.md")
     shutil.copyfile(ROOT / "starter/arena_cli.py", folder / "arena_cli.py")
@@ -810,7 +978,10 @@ def prepare(home, player, number, previous, *, seats_count=None):
 
     (folder / "review.json").write_bytes(encode(previous))
     _extract_frozen_snapshots(home, player, number, folder)
-    (folder / "TASK.md").write_text(_render_task_md(player, number, seats), encoding="utf-8")
+    (folder / "TASK.md").write_text(
+        _render_task_md(player, number, seats, bracket=bracket, extra_banned=extra_banned),
+        encoding="utf-8",
+    )
     return folder
 
 
@@ -945,7 +1116,13 @@ def _sync_back(stage_dir: Path, persistent: Path):
             _copy_tree_safe(item, dst_sub, stage_root, budget)
 
 
-def _stage_payload_into(body: dict, dest: Path) -> tuple[bytes, int, int]:
+def _stage_payload_into(
+    body: dict,
+    dest: Path,
+    *,
+    bracket: int = 5,
+    extra_banned: tuple[str, ...] = (),
+) -> tuple[bytes, int, int]:
     """Validate and materialize a `{deck, files}` broker request into organizer temp dir `dest`."""
     check(isinstance(body, dict), "expected JSON object")
     check("deck" in body and "files" in body, "expected 'deck' and 'files'")
@@ -974,8 +1151,7 @@ def _stage_payload_into(body: dict, dest: Path) -> tuple[bytes, int, int]:
             fp.write(raw)
 
     pkg_bytes = package(dest)
-    from legality import validate_deck
-    validate_deck(body["deck"])
+    _validate_deck_with_format(body["deck"], bracket=bracket, extra_banned=extra_banned)
     return pkg_bytes, total_bytes, len(files)
 
 
@@ -1235,24 +1411,32 @@ class ContestantBroker:
                 if row:
                     sha256, received_unix = row[0], row[1]
         remaining = max(0.0, round(self.deadline - time.time(), 1))
-        return {
+        bracket, extra_banned = _infer_season_format(self.home)
+        resp = {
             "ok": True,
             "player": self.player,
             "round": self.round_number,
             "state": "expired" if status["state"] == "open" and time.time() >= self.deadline else status["state"],
             "seats_count": self.seats_count,
+            "bracket": bracket,
             "deadline_unix": self.deadline,
             "remaining_seconds": remaining,
             "sha256": sha256,
             "received_unix": received_unix,
             "submitted": sha256 is not None,
         }
+        if extra_banned:
+            resp["extra_banned"] = list(extra_banned)
+        return resp
 
     def handle_check(self, body: dict) -> tuple[int, dict]:
         try:
+            bracket, extra_banned = _infer_season_format(self.home)
             with tempfile.TemporaryDirectory(prefix="ca-check-") as tmp:
                 cand = Path(tmp)
-                pkg_bytes, total_bytes, file_count = _stage_payload_into(body, cand)
+                pkg_bytes, total_bytes, file_count = _stage_payload_into(
+                    body, cand, bracket=bracket, extra_banned=extra_banned
+                )
                 _compile_all_python(cand / "bot")
                 deck = body["deck"]
                 return 200, {
@@ -1262,6 +1446,7 @@ class ContestantBroker:
                     "bytes": total_bytes,
                     "commanders": deck["commanders"],
                     "cards": len(deck["commanders"]) + sum(deck["main"].values()),
+                    "bracket": bracket,
                 }
         except (ValueError, TypeError, KeyError, SyntaxError, OSError) as exc:
             return 400, {"ok": False, "error": _scrub_error(exc, (self.home, self.stage_dir))}
@@ -1270,9 +1455,12 @@ class ContestantBroker:
         receipt_name = f"receipt-{self.round_number}.json"
         try:
             check(time.time() < self.deadline, "deadline passed")
+            bracket, extra_banned = _infer_season_format(self.home)
             with tempfile.TemporaryDirectory(prefix="ca-submit-") as tmp:
                 cand = Path(tmp)
-                pkg_bytes, _, _ = _stage_payload_into(body, cand)
+                pkg_bytes, _, _ = _stage_payload_into(
+                    body, cand, bracket=bracket, extra_banned=extra_banned
+                )
                 _compile_all_python(cand / "bot")
                 db_path = self.home / "season.sqlite"
                 with _db_lock(db_path):
@@ -1300,19 +1488,36 @@ class ContestantBroker:
     def handle_practice(self, body: dict) -> tuple[int, dict]:
         seed = body.get("seed", 42)
         seat = body.get("seat", 0)
+        raw_opps = body.get("opponents")
         if type(seed) is not int or not (0 <= seed < 2**63):
             return 400, {"ok": False, "error": "seed must be an integer in 0..2^63-1"}
         if type(seat) is not int or not (0 <= seat < self.seats_count):
             return 400, {"ok": False, "error": f"seat must be an integer in 0..{self.seats_count - 1}"}
+        if raw_opps is not None:
+            if not isinstance(raw_opps, list) or not (1 <= len(raw_opps) <= self.seats_count - 1):
+                return 400, {
+                    "ok": False,
+                    "error": f"opponents must be a list of 1..{self.seats_count - 1} packages",
+                }
         if time.time() >= self.deadline:
             return 400, {"ok": False, "error": "deadline passed"}
 
         # Fast-fail validation before queuing on the per-seat practice lock.
         try:
+            bracket, extra_banned = _infer_season_format(self.home)
             with tempfile.TemporaryDirectory(prefix="ca-prac-cand-") as cand_tmp:
-                cand_dir = Path(cand_tmp)
-                _stage_payload_into(body, cand_dir)
+                tmp_root = Path(cand_tmp)
+                cand_dir = tmp_root / "cand"
+                cand_dir.mkdir()
+                _stage_payload_into(body, cand_dir, bracket=bracket, extra_banned=extra_banned)
                 _compile_all_python(cand_dir / "bot")
+                opp_dirs: list[Path] = []
+                for idx, opp_pkg in enumerate(raw_opps or ()):
+                    opp_dir = tmp_root / f"opp-{idx}"
+                    opp_dir.mkdir()
+                    _stage_payload_into(opp_pkg, opp_dir, bracket=bracket, extra_banned=extra_banned)
+                    _compile_all_python(opp_dir / "bot")
+                    opp_dirs.append(opp_dir)
 
                 with self._queue_lock:
                     if self._practice_waiting >= _MAX_PRACTICE_QUEUE:
@@ -1337,6 +1542,14 @@ class ContestantBroker:
                                 if fn is None:
                                     import practice as practice_mod
                                     fn = practice_mod.practice
+                                fn_params = inspect.signature(fn).parameters
+                                extra_kw = {}
+                                if opp_dirs:
+                                    check("opponents" in fn_params, "practice handler does not support custom opponents")
+                                    extra_kw["opponents"] = opp_dirs
+                                if "bracket" in fn_params:
+                                    extra_kw["bracket"] = bracket
+                                    extra_kw["extra_banned"] = extra_banned
 
                                 async def _run_game():
                                     rem = self.deadline - time.time()
@@ -1349,7 +1562,7 @@ class ContestantBroker:
                                         if self._closed:
                                             raise asyncio.CancelledError()
                                         task = asyncio.create_task(
-                                            fn(cand_dir, out_dir, seed=seed, seat=seat, seats=self.seats_count)
+                                            fn(cand_dir, out_dir, seed=seed, seat=seat, seats=self.seats_count, **extra_kw)
                                         )
                                         self._active_loop = loop
                                         self._active_task = task
@@ -1401,6 +1614,7 @@ class ContestantBroker:
                                     "seed": seed,
                                     "seat": seat,
                                     "seats_count": self.seats_count,
+                                    "opponents_count": len(opp_dirs),
                                     "winner": res.get("winner") if isinstance(res, dict) else None,
                                     "turn": res.get("turn") if isinstance(res, dict) else None,
                                     "steps": res.get("steps") if isinstance(res, dict) else None,
@@ -1427,11 +1641,18 @@ class ContestantBroker:
 async def stop(proc):
     if proc is None:
         return
-    if os.name == "nt":
+    if getattr(proc, "_arena_stopped", False):
+        await proc.wait()
+        return
+    proc._arena_stopped = True
+    job = getattr(proc, "_arena_job", None)
+    if job is not None:
+        await asyncio.to_thread(job.close)
+    elif os.name == "nt":
         cleanup = await asyncio.create_subprocess_exec("taskkill.exe", "/PID", str(proc.pid), "/T", "/F",
                                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         await cleanup.wait()
-    else:
+    if os.name != "nt":
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -1547,9 +1768,12 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
             try:
                 pkg_bytes = package(stage_dir)
                 snapshot = json.loads(pkg_bytes)
+                s_bracket, s_extra = _infer_season_format(home)
                 with tempfile.TemporaryDirectory(prefix="ca-stage-sub-") as tmp:
                     cand = Path(tmp)
-                    pkg_bytes, _, _ = _stage_payload_into(snapshot, cand)
+                    pkg_bytes, _, _ = _stage_payload_into(
+                        snapshot, cand, bracket=s_bracket, extra_banned=s_extra
+                    )
                     _compile_all_python(cand / "bot")
                     db_path = home / "season.sqlite"
                     with _db_lock(db_path):
@@ -1633,6 +1857,7 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                 start_new_session=os.name != "nt",
             )
+            child._arena_job = _WinJobObject.attach(child.pid)
             buf = bytearray()
             return child, asyncio.create_task(drain(child, buf)), buf
 

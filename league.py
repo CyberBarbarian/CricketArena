@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from analytics import write_round_analytics
 from arena import ROOT, check, encode, main, read
 from fixtures.exercise import DECKS
 from harness import command, develop, doctor, prepare
@@ -38,6 +39,7 @@ def cli(home, *args):
 
 
 async def settle(home, early=False):
+    home = Path(home)
     current = data(home)["rounds"][-1]
     number = current["round"]
     if current["state"] in ("open", "expired"):
@@ -46,6 +48,7 @@ async def settle(home, early=False):
     verdict = await play_round(home / "season.sqlite", number, destination)
     report = cli(home, "publish", number, verdict["results"])
     (destination / "review.json").write_bytes(encode(report))
+    write_round_analytics(home, number)
     print("Round", number, report["wins"], export(home), flush=True)
 
 

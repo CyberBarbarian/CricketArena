@@ -51,32 +51,211 @@ def _content(data):
     return False
 
 
+def _num(val):
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _max_num(*vals):
+    nums = [n for v in vals if (n := _num(v)) is not None]
+    return max(nums) if nums else None
+
+
+def _usage_dict(usage):
+    if not isinstance(usage, dict):
+        return None
+    if any(k in usage for k in ("prompt_tokens", "completion_tokens",
+                                "prompt_tokens_details", "completion_tokens_details",
+                                "prompt_cache_hit_tokens")):
+        p_details = usage.get("prompt_tokens_details")
+        c_details = usage.get("completion_tokens_details")
+        res = dict(
+            input_tokens=_num(usage.get("prompt_tokens")),
+            cached_tokens=_max_num(
+                p_details.get("cached_tokens") if isinstance(p_details, dict) else None,
+                usage.get("prompt_cache_hit_tokens"),
+            ),
+            output_tokens=_num(usage.get("completion_tokens")),
+            reasoning_tokens=_max_num(
+                c_details.get("reasoning_tokens") if isinstance(c_details, dict) else None,
+                usage.get("reasoning_tokens"),
+            ),
+        )
+        return res if any(v is not None for v in res.values()) else None
+    # Anthropic `/messages` reports uncached `input_tokens` separately from
+    # `cache_read_input_tokens` and `cache_creation_input_tokens`. Record
+    # `input_tokens` as total prompt tokens (uncached + cache_read + cache_creation)
+    # and `cached_tokens` as cache-read hits (`cache_read_input_tokens`).
+    raw_in = _num(usage.get("input_tokens"))
+    cache_read = _num(usage.get("cache_read_input_tokens"))
+    cache_create = _num(usage.get("cache_creation_input_tokens"))
+    in_details = usage.get("input_tokens_details")
+    out_details = usage.get("output_tokens_details")
+    if raw_in is not None or cache_read is not None or cache_create is not None:
+        total_in = (raw_in or 0) + (cache_read or 0) + (cache_create or 0)
+    else:
+        total_in = None
+    res = dict(
+        input_tokens=total_in,
+        cached_tokens=_max_num(
+            cache_read,
+            in_details.get("cached_tokens") if isinstance(in_details, dict) else None,
+        ),
+        output_tokens=_num(usage.get("output_tokens")),
+        reasoning_tokens=_max_num(
+            out_details.get("reasoning_tokens") if isinstance(out_details, dict) else None,
+            usage.get("reasoning_tokens"),
+        ),
+    )
+    return res if any(v is not None for v in res.values()) else None
+
+
+def _usages(data):
+    out = []
+    meta = data.get("usageMetadata")
+    if isinstance(meta, dict):
+        res = dict(
+            input_tokens=_num(meta.get("promptTokenCount")),
+            cached_tokens=_num(meta.get("cachedContentTokenCount")),
+            output_tokens=_num(meta.get("candidatesTokenCount")),
+            reasoning_tokens=_num(meta.get("thoughtsTokenCount")),
+        )
+        if any(v is not None for v in res.values()):
+            out.append(res)
+    msg = data.get("message")
+    if isinstance(msg, dict):
+        u = _usage_dict(msg.get("usage"))
+        if u is not None:
+            out.append(u)
+    u = _usage_dict(data.get("usage"))
+    if u is not None:
+        out.append(u)
+    return out
+
+
 class _Output:
-    """Inspect a bounded prefix without buffering the forwarded stream."""
-    def __init__(self):
+    """Inspect SSE frames line-by-line or bounded JSON without persisting bodies."""
+    def __init__(self, on_usage=None):
         self.buffer = bytearray()
         self.fields = bytearray()
+        self.on_usage = on_usage
+        self.mode = None
+        self.overflow = False
+        self.drop_line = False
+        self.drop_event = False
 
     def feed(self, chunk, eof=False):
-        self.buffer.extend(chunk)
-        if len(self.buffer) + len(self.fields) > 4 << 20:
-            self.buffer.clear()
-            self.fields.clear()
-        if not self.fields and self.buffer.lstrip().startswith(b"{"):
-            return (eof or self.buffer.rstrip().endswith(b"}")) and self.parse(self.buffer)
+        if self.mode == "json":
+            if self.overflow:
+                return False
+            self.buffer.extend(chunk)
+            if len(self.buffer) > 4 << 20:
+                self.overflow = True
+                self.buffer.clear()
+                return False
+        else:
+            self.buffer.extend(chunk)
+            if self.mode is None:
+                stripped = self.buffer.lstrip()
+                if not stripped:
+                    if len(self.buffer) > 4 << 20:
+                        self.buffer.clear()
+                    return False
+                self.mode = "json" if stripped[:1] in (b"{", b"[") else "sse"
+                if self.mode == "json" and len(self.buffer) > 4 << 20:
+                    self.overflow = True
+                    self.buffer.clear()
+                    return False
+
+        if self.mode == "json":
+            stripped = self.buffer.lstrip()
+            if not stripped:
+                return False
+            end_byte = b"}" if stripped[:1] == b"{" else b"]"
+            if eof or self.buffer.rstrip().endswith(end_byte):
+                try:
+                    data = json.loads(self.buffer)
+                except (ValueError, TypeError, RecursionError):
+                    if eof:
+                        self.buffer.clear()
+                    return False
+                self.buffer.clear()
+                return self._inspect_data(data)
+            return False
+
+        found = False
         while (pos := self.buffer.find(b"\n")) >= 0:
+            if self.drop_line:
+                del self.buffer[:pos+1]
+                self.drop_line = False
+                continue
             line = bytes(self.buffer[:pos]).rstrip(b"\r")
             del self.buffer[:pos+1]
             if line.startswith(b"data:"):
-                self.fields.extend(line[5:] + b"\n")
-            elif not line and self.fields:
-                found = self.parse(self.fields)
+                if not self.drop_event and len(self.fields) + len(line) <= 4 << 20:
+                    self.fields.extend(line[5:] + b"\n")
+                else:
+                    self.fields.clear()
+                    self.drop_event = True
+            elif not line:
+                if self.fields and not self.drop_event:
+                    found = self._inspect_payload(self.fields) or found
                 self.fields.clear()
-                if found:
-                    return True
+                self.drop_event = False
+        if len(self.buffer) > 4 << 20:
+            self.buffer.clear()
+            self.fields.clear()
+            self.drop_line = True
+            self.drop_event = True
         if eof:
-            return self.parse(self.fields + self.buffer.removeprefix(b"data:"))
+            if not self.drop_line and self.buffer:
+                line = bytes(self.buffer).rstrip(b"\r")
+                self.buffer.clear()
+                if line.startswith(b"data:") and not self.drop_event and len(self.fields) + len(line) <= 4 << 20:
+                    self.fields.extend(line[5:])
+            else:
+                self.buffer.clear()
+            if self.fields and not self.drop_event:
+                found = self._inspect_payload(self.fields) or found
+            self.fields.clear()
+            self.drop_line = False
+            self.drop_event = False
+        return found
+
+    def _inspect_item(self, item):
+        if not isinstance(item, dict):
+            return False
+        if self.on_usage is not None:
+            try:
+                for u in _usages(item):
+                    self.on_usage(u)
+            except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+                pass
+        try:
+            return _content(item)
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            return False
+
+    def _inspect_data(self, data):
+        if isinstance(data, dict):
+            return self._inspect_item(data)
+        if isinstance(data, list):
+            found = False
+            for item in data:
+                found = self._inspect_item(item) or found
+            return found
         return False
+
+    def _inspect_payload(self, payload):
+        try:
+            data = json.loads(payload)
+        except (ValueError, TypeError, RecursionError):
+            return False
+        return self._inspect_data(data)
 
     @staticmethod
     def parse(payload):
@@ -240,7 +419,7 @@ class RelayMeter:
             if signature and self.recovery:
                 headers.append((_RECOVERY, b"1"))
             writer.write(local.send(h11.Response(status_code=status, headers=headers, reason=response.reason)))
-            output = _Output()
+            output = _Output(lambda u: self.budget.usage(generation_id, **u))
             error = bytearray()
             while True:
                 try:
@@ -253,9 +432,10 @@ class RelayMeter:
                     raise
                 eof = isinstance(event, h11.EndOfMessage)
                 chunk = b"" if eof else event.data
-                if key and status < 300 and output.feed(chunk, eof):
-                    first_event = self.budget.first(key)
-                    key = None
+                if generation_id and status < 300:
+                    if output.feed(chunk, eof) and key:
+                        first_event = self.budget.first(key)
+                        key = None
                 elif key and signature and len(error) < 65536:
                     error.extend(chunk)
                 if eof:

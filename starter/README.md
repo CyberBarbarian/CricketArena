@@ -46,13 +46,14 @@ python card_search.py search --ci R --type "Instant|Sorcery" --text "deals [3-9]
 # Inspect full card text, mana cost, types, P/T, and legality flags (gives close-match suggestions on typos)
 python card_search.py show "Sol Ring" "Fire // Ice" "Bala Ged Recovery"
 
-# Validate deck.json via legality.validate_deck and print color identity, type breakdown, and mana curve
+# Validate deck.json via legality.validate_deck and print bracket tier, color identity, type breakdown, and mana curve
 python card_search.py deck
-python card_search.py deck deck.json --json
+python card_search.py deck deck.json --bracket 3 --json
 ```
 
 Useful flags on `commanders` and `search`:
 - `--ci <WUBRG|C>`: Subset color identity filter (`C` = colorless only). Add `--exact-ci` for exact identity matching.
+- `--max-bracket <1..5>`: Filter out cards forbidden in the given official Commander Bracket (e.g. `--max-bracket 3` excludes Permanent Fast Mana, Mass Land Denial, and 1-card combo engines; `--max-bracket 2` also excludes all Game Changers).
 - `--type <query>`: Repeatable whole-word or regex filter on type lines (e.g. `--type "Artifact Creature"`, `--type "Instant|Sorcery"`).
 - `--text <regex>`: Repeatable case-insensitive regex/substring filter on oracle text (includes back/alternate faces of DFC, Modal, Adventure, Omen, Flip, Meld, and Prepare cards).
 - `--name <regex>`, `--cmc-min <N>`, `--cmc-max <N>`, `--sort <cmc|name>`, `--limit <N>` (`0` = all), `--json`.
@@ -93,6 +94,9 @@ python arena_cli.py check
 python arena_cli.py practice --seed 42 --seat 0
 python arena_cli.py practice --seed 99 --seat 1 --save practice-s99.json
 
+# Spar against 1..(seats-1) custom opponent folders inside your workspace (remaining seats use tribal fixtures)
+python arena_cli.py practice --seed 42 --seat 0 --opponents sparring/opp1 sparring/opp2
+
 # Submit deck.json + bot/ as your current round snapshot (updates receipt-<round>.json)
 python arena_cli.py submit
 ```
@@ -101,7 +105,8 @@ All four subcommands accept `--json` for machine-readable output.
 
 ### Practice vs. Formal Matches
 
-- **`arena_cli.py practice` plays against bundled tribal fixture decks** (e.g. Elves, Goblins, Soldiers, Dragons) for stability, crash-testing, and baseline evaluation.
+- **By default, `arena_cli.py practice` plays against bundled tribal fixture decks** (Elves, Goblins, Soldiers, Drakes) for stability, crash-testing, and baseline evaluation.
+- **Custom local sparring (`--opponents`)**: You may create subdirectories inside your workspace (each containing a legal `deck.json` and `bot/main.py` — for example, reconstructing an opponent's decklist from `review.json` or your own `frozen/round-<prev>/`) and pass `--opponents <dir1> ...` to test counterplay and stack interaction in the real competition sandbox.
 - **Formal tournament rounds pair you against the other live contestant(s) in the season**, who will build arbitrary Commander archetypes and custom bots (and counter-build in later rounds). Do **not** overfit your deck or heuristics solely to the practice fixture tribes!
 
 ### Practice Diagnostics (`diagnostics`)

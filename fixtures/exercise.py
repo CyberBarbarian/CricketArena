@@ -13,13 +13,18 @@ from judge import digest, play, replay, snapshot
 DECKS = ("elves", "goblins", "soldiers", "drakes")
 
 
-def stage_fixture(stage, seed, candidate=None, seat=None, seats=4):
+def stage_fixture(stage, seed, candidate=None, seat=None, seats=4, opponents=None):
     check(type(seats) is int and seats in (2, 4), "expected 2 or 4 seats")
     check(seat is None or (type(seat) is int and 0 <= seat < seats), f"seat must be in 0..{seats - 1}")
     check(seat is None or candidate is not None, "candidate required when seat is set")
+    opp_list = list(opponents or ())
+    if opp_list:
+        check(seat is not None, "seat required when custom opponents are provided")
+        check(len(opp_list) <= seats - 1, f"expected at most {seats - 1} opponents for {seats}-seat game")
     entries = {}
     decks = []
     chosen = list(DECKS[:seats])
+    opp_idx = 0
     for index, name in enumerate(DECKS[:seats]):
         folder = stage / str(index)
         source = ROOT / "starter"
@@ -27,6 +32,11 @@ def stage_fixture(stage, seed, candidate=None, seat=None, seats=4):
         if index == seat:
             source, card_file = candidate, candidate / "deck.json"
             chosen[index] = name = "candidate"
+        elif opp_idx < len(opp_list):
+            opp_dir = Path(opp_list[opp_idx])
+            opp_idx += 1
+            source, card_file = opp_dir, opp_dir / "deck.json"
+            chosen[index] = name = f"opponent-{opp_idx}"
         shutil.copytree(source / "bot", folder / "bot", symlinks=True,
                         ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copyfile(card_file, folder / "deck.json")

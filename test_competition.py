@@ -27,4 +27,10 @@ class Adjudication(unittest.IsolatedAsyncioTestCase):
             trace = out / "trace.jsonl"
             faults = [r["fault"] for r in map(json.loads, trace.read_bytes().splitlines()) if "fault" in r]
             self.assertEqual(faults, ["JSONDecodeError", "illegalAction", "TimeoutError"])
+            metrics = read(out / "metrics.json")
+            self.assertEqual(
+                [metrics["per_seat"][DECKS[i]]["fault"] for i in range(4)],
+                ["JSONDecodeError", "illegalAction", "TimeoutError", None],
+            )
+            self.assertGreaterEqual(metrics["per_seat"][DECKS[2]]["decision_ms_max"], 9000.0)
             self.assertEqual((await replay(trace))["winners"], [DECKS[3]])

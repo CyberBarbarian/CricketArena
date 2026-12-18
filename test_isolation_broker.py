@@ -1043,7 +1043,7 @@ Path({str(out_log)!r}).write_text(json.dumps({{
                 "--permission-mode",
                 "acceptEdits",
                 "--allowedTools",
-                "Bash,Read,Edit,Write,Glob,Grep",
+                "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
                 "--no-session-persistence",
                 "--safe-mode",
                 "-p",
@@ -1059,7 +1059,7 @@ Path({str(out_log)!r}).write_text(json.dumps({{
                 "--permission-mode",
                 "acceptEdits",
                 "--allowedTools",
-                "Bash,Read,Edit,Write,Glob,Grep",
+                "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
                 "--no-session-persistence",
                 "--safe-mode",
                 "-p",
@@ -1078,6 +1078,10 @@ Path({str(out_log)!r}).write_text(json.dumps({{
             "workspace-write",
             "-c",
             'approval_policy="never"',
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+            "-c",
+            'web_search="live"',
             *(["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []),
         ]
         prefix, flags = command({"client": "codex", "executable": exe})
@@ -1370,6 +1374,86 @@ Path({str(out_log)!r}).write_text(json.dumps({{
                 self.assertNotIn(str(ROOT).lower(), (work / "TASK.md").read_text(encoding="utf-8").lower())
 
             self.assertTrue((home / "CricketArena.html").is_file())
+
+    def test_custom_practice_opponents_inside_workspace_and_traversal_blocked(self):
+        import shutil
+        from starter import arena_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "season"
+            outside_opp = root / "outside-opp"
+            shutil.copytree(ROOT / "starter", outside_opp, ignore=shutil.ignore_patterns("__pycache__"))
+            cli(home, "init")
+            work = prepare(home, "codex", 1, [])
+            window = cli(home, "open")
+
+            spar = work / "sparring" / "opp1"
+            spar.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(ROOT / "starter", spar, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copyfile(ROOT / "fixtures/goblins.json", spar / "deck.json")
+
+            seen = {}
+
+            async def fake_practice(cand_dir, out_dir, seed=42, seat=0, seats=4, opponents=None, **kw):
+                seen["seed"] = seed
+                seen["seat"] = seat
+                seen["seats"] = seats
+                seen["opponents"] = [read(Path(p) / "deck.json")["commanders"] for p in (opponents or ())]
+                return {
+                    "winner": "candidate",
+                    "turn": 9,
+                    "steps": 120,
+                    "actions": {"pass": 100},
+                    "public_log": ["T9 winner=candidate"],
+                    "diagnostics": {
+                        "seat": seat,
+                        "seats_count": seats,
+                        "winner": "candidate",
+                        "turn": 9,
+                        "steps": 120,
+                        "forfeited": False,
+                        "fault": None,
+                        "stderr": "",
+                        "candidate_actions": {"pass": 25},
+                    },
+                }
+
+            with ContestantBroker(
+                home, 1, "codex", 4, window["deadline_unix"], work, work, practice_fn=fake_practice
+            ) as broker:
+                (work / "window.json").write_bytes(encode({
+                    "player": "codex",
+                    "round": 1,
+                    "seats_count": 4,
+                    "minutes": 60,
+                    "deadline_unix": window["deadline_unix"],
+                    "broker_url": broker.url,
+                    "broker_token": broker.token,
+                }))
+                # 1. Path outside workspace must be rejected immediately.
+                rc_bad = arena_cli.main([
+                    "--workspace", str(work), "practice", "--opponents", str(outside_opp), "--json"
+                ])
+                self.assertEqual(rc_bad, 1)
+                self.assertFalse(seen)
+
+                # 2. Too many opponents (> seats_count - 1 = 3) must be rejected.
+                rc_many = arena_cli.main([
+                    "--workspace", str(work), "practice",
+                    "--opponents", "sparring/opp1", "sparring/opp1", "sparring/opp1", "sparring/opp1", "--json"
+                ])
+                self.assertEqual(rc_many, 1)
+
+                # 3. Valid workspace opponent directory succeeds and stages opponent deck.
+                rc_ok = arena_cli.main([
+                    "--workspace", str(work), "practice", "--seed", "77", "--seat", "2",
+                    "--opponents", "sparring/opp1", "--json"
+                ])
+                self.assertEqual(rc_ok, 0)
+                self.assertEqual(seen["seed"], 77)
+                self.assertEqual(seen["seat"], 2)
+                self.assertEqual(seen["opponents"], [read(ROOT / "fixtures/goblins.json")["commanders"]])
 
 
 if __name__ == "__main__":

@@ -19,12 +19,14 @@ $head = git -C .cache/sa-engine rev-parse HEAD
 if ($LASTEXITCODE -or $head -ne 'f705f406aeff04ed08277618412f5d5f1769ffab') { throw 'wrong SA-engine revision' }
 git -C .cache/sa-engine diff --quiet HEAD
 if ($LASTEXITCODE) { throw 'changed SA-engine checkout' }
-cargo build --locked --manifest-path engine/Cargo.toml -j 3
+cargo build --locked --release --manifest-path engine/Cargo.toml -j 3
 if ($LASTEXITCODE) { throw 'build failed' }
-engine/target/debug/cricket-engine.exe smoke engine/example.json 42
+$env:ARCANE_CACHE_DIR = "$PWD\.cache\arcane"
+New-Item -ItemType Directory -Force -Path $env:ARCANE_CACHE_DIR | Out-Null
+engine/target/release/cricket-engine.exe smoke engine/example.json 42
 ```
 
-Keep the checkout in place for card scripts. The absolute path is embedded at build time. The first run can take tens of seconds while SA-engine indexes scripts. It caches the index in the system temporary directory by default. Set `ARCANE_CACHE_DIR` to an existing directory to redirect it.
+Keep the checkout in place for card scripts. The absolute path is embedded at build time. The first run can take tens of seconds while SA-engine indexes scripts. It caches the index in the system temporary directory by default. Set `ARCANE_CACHE_DIR` to an existing directory to redirect it (`judge.py` automatically points `ARCANE_CACHE_DIR` to `.cache/arcane` and prefers the `release` binary over `debug`).
 
 Input is a UTF-8 JSON array in seat order, exactly four decks like [example.json](example.json). Each contains one or two commander names and positive main-deck counts totaling 100 cards including commanders. The adapter resolves scripts and checks counts. Format legality, commander eligibility, partner compatibility, color identity and ban lists require separate validation.
 
@@ -33,7 +35,7 @@ Seat 0 starts. The unsigned 64-bit seed feeds SA-engine's opening shuffle after 
 ## Local JSON Lines session
 
 ```powershell
-'{"kind":"mulligan","keep":true,"bottom":[]}' | engine/target/debug/cricket-engine.exe serve engine/example.json 42
+'{"kind":"mulligan","keep":true,"bottom":[]}' | engine/target/release/cricket-engine.exe serve engine/example.json 42
 ```
 
 The engine sends the initial prompt immediately. Write one raw SA-engine Action per line for the current actor. Success produces the next prompt with incremented `steps`. An error line carries `error` and unchanged `steps`. Retry using the previous prompt. EOF closes the session. A terminal prompt has non-null `winners`.
