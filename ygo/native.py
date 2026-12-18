@@ -1601,7 +1601,7 @@ def verify_yrp2(
     mycard_root: Path | str | None = None,
     allow_incomplete: bool = False,
 ) -> dict[str, Any]:
-    """Replay a ``.yrp2`` file in a fresh ``Duel`` via ``set_responseb`` and verify outcome."""
+    """Replay a ``.yrp`` / ``.yrp2`` file (``YRP2`` magic ``0x32707279``) in a fresh ``Duel`` and verify outcome."""
     parsed = parse_yrp2(path)
     root = Path(mycard_root) if mycard_root is not None else MYCARD_ROOT
     card_db = cards if cards is not None else load_cards(root / "cards.cdb")
@@ -1688,3 +1688,6 @@ def verify_yrp2(
         "lua_errors": lua_errors,
         "complete": True,
     }
+
+
+verify_yrp = verify_yrp2

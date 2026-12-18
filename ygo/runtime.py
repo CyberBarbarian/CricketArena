@@ -237,7 +237,7 @@ def cmd_replay(argv: list[str]) -> int:
         else:
             paths.append(tok)
     if len(paths) != 1:
-        print("Usage: runtime.py replay <path/to/replay.yrp2> [--allow-incomplete] [--json]", file=sys.stderr)
+        print("Usage: runtime.py replay <path/to/replay.yrp> [--allow-incomplete] [--json]", file=sys.stderr)
         return 2
     yrp2 = Path(paths[0])
     if not yrp2.is_file():

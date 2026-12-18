@@ -437,11 +437,19 @@ class TestLiveJudgeAndSandbox(unittest.TestCase):
             self.assertIn(res["winner"], (1, 2))
             self.assertTrue(res["replay_verified"])
             self.assertIsNone(res["fault"])
-            self.assertTrue((out / "replay.yrp2").is_file())
+            self.assertTrue((out / "replay.yrp").is_file())
             self.assertTrue((out / "public_log.json").is_file())
             self.assertTrue((out / "decisions.jsonl").is_file())
             self.assertTrue((out / "seat1.ydk").is_file())
             self.assertTrue((out / "seat2.ydk").is_file())
+
+            # Verify both .yrp and legacy .yrp2 extensions pass verify_yrp / verify_yrp2
+            legacy_copy = out / "legacy_copy.yrp2"
+            legacy_copy.write_bytes((out / "replay.yrp").read_bytes())
+            ver_yrp = self.native.verify_yrp(out / "replay.yrp")
+            ver_yrp2 = self.native.verify_yrp2(legacy_copy)
+            self.assertEqual(ver_yrp["winner"], res["winner"])
+            self.assertEqual(ver_yrp2["winner"], res["winner"])
 
             # Check public_log contains no unrevealed draw codes
             pub = json.loads((out / "public_log.json").read_text(encoding="utf-8"))
@@ -653,6 +661,119 @@ class TestLiveJudgeAndSandbox(unittest.TestCase):
 
         self.assertTrue(saw_select_card_on_opp_set, "Did not reach MST targeting opponent set trap")
         self.assertTrue(saw_chain_and_hint)
+
+    def test_per_turn_seat_step_limit_forfeits_looping_bot(self):
+        # Fixed hand where Seat 1 has ROTA (32807846) + Lv4 Warriors (55010259) — wait, ROTA is not cancelable!
+        # Even simpler: with max_turn_steps_per_seat=3, Seat 1 making >3 legal decisions in Turn 1
+        # (e.g. starter combo activating Gadget -> Gear Gigant X in Turn 1) triggers forfeit:step_limit on Seat 1
+        # and awards the win to Seat 2 instead of returning an unattributed winner=None draw!
+        with tempfile.TemporaryDirectory(prefix="ygo_proto_turn_loop_") as tmp:
+            out = Path(tmp) / "out_loop"
+            res = self.judge.run_duel(
+                self.starter_deck,
+                self.starter_bot,
+                self.starter_deck,
+                self.starter_bot,
+                out,
+                seed=42,
+                sandbox=True,
+                max_turn_steps_per_seat=2,
+            )
+            self.assertEqual(res["status"], "finished")
+            self.assertIn(res["winner"], (1, 2))
+            self.assertEqual(res["win_reason"], "forfeit:step_limit")
+            self.assertIsNotNone(res["fault"])
+            stalling_seat = res["fault"]["seat"]
+            self.assertEqual(res["winner"], 3 - stalling_seat)
+            self.assertEqual(res["fault"]["kind"], "step_limit")
+
+    def test_practice_stderr_diagnostics_and_public_log_sanitization(self):
+        with tempfile.TemporaryDirectory(prefix="ygo_proto_diag_") as tmp:
+            tpath = Path(tmp)
+            noisy_crash_bot = tpath / "noisy_crash.py"
+            noisy_crash_bot.write_text(
+                "import sys\n"
+                "sys.stderr.write('SECRET_TRACE_HEADER\\n' + ('X' * 6000) + '\\n')\n"
+                "sys.stderr.flush()\n"
+                "raise RuntimeError('SECRET_HAND_CODE_89631139')\n",
+                encoding="utf-8",
+            )
+            # 1) Practice mode (diagnostic_seat=1): captures truncated <=4KiB stderr + Traceback in diagnostics.json,
+            #    while public_log.json NEVER contains stderr, raw_reply, or exception detail!
+            out_prac = tpath / "prac"
+            res_prac = self.judge.run_duel(
+                self.starter_deck,
+                noisy_crash_bot,
+                self.starter_deck,
+                self.starter_bot,
+                out_prac,
+                seed=42,
+                sandbox=True,
+                diagnostic_seat=1,
+                stderr_limit=4096,
+            )
+            self.assertEqual(res_prac["status"], "finished")
+            self.assertEqual(res_prac["winner"], 2)
+            self.assertEqual(res_prac["win_reason"], "forfeit:crash_or_eof")
+            self.assertTrue((out_prac / "diagnostics.json").is_file())
+            diag = json.loads((out_prac / "diagnostics.json").read_text(encoding="utf-8"))
+            self.assertTrue(diag["forfeited"])
+            self.assertEqual(diag["seat"], 1)
+            self.assertIn("SECRET_TRACE_HEADER", diag["stderr"])
+            self.assertIn("...[stderr truncated]", diag["stderr"])
+            self.assertLessEqual(len(diag["stderr"].encode("utf-8")), 4096)
+
+            pub_prac_raw = (out_prac / "public_log.json").read_text(encoding="utf-8")
+            self.assertNotIn("SECRET_TRACE_HEADER", pub_prac_raw)
+            self.assertNotIn("SECRET_HAND_CODE_89631139", pub_prac_raw)
+            pub_prac = json.loads(pub_prac_raw)
+            self.assertEqual(set(pub_prac["fault"].keys()), {"seat", "kind", "prompt_msg"})
+
+            # 2) Formal match mode (diagnostic_seat=None): no diagnostics.json written and stderr suppressed
+            out_formal = tpath / "formal"
+            res_formal = self.judge.run_duel(
+                self.starter_deck,
+                noisy_crash_bot,
+                self.starter_deck,
+                self.starter_bot,
+                out_formal,
+                seed=42,
+                sandbox=True,
+            )
+            self.assertEqual(res_formal["winner"], 2)
+            self.assertFalse((out_formal / "diagnostics.json").exists())
+            self.assertNotIn("diagnostics", res_formal)
+            pub_formal_raw = (out_formal / "public_log.json").read_text(encoding="utf-8")
+            self.assertNotIn("SECRET_TRACE_HEADER", pub_formal_raw)
+            self.assertNotIn("SECRET_HAND_CODE_89631139", pub_formal_raw)
+
+
+class TestOfflineScriptsZipCatalog(unittest.TestCase):
+    def test_scripts_zip_offline_lua_lookup(self):
+        import cards_tool
+        import zipfile
+
+        db_candidate = REPO_ROOT / ".cache/mycard/cards.cdb"
+        if not db_candidate.is_file():
+            try:
+                db_candidate = cards_tool.discover_db_path()
+            except FileNotFoundError:
+                self.skipTest("cards.cdb not present")
+
+        with tempfile.TemporaryDirectory(prefix="ygo_zip_lua_") as tmp:
+            zpath = Path(tmp) / "scripts.zip"
+            with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("c65681983.lua", "-- Crossout Designator offline zip test\nfunction c65681983.initial_effect(c) end\n")
+            cat = cards_tool.CardCatalog(
+                db_path=db_candidate,
+                script_dir=Path(tmp) / "nonexistent_dir",
+                script_zip=zpath,
+                allow_wsl_lua=False,
+            )
+            fname, lua_src = cat.get_lua(65681983)
+            self.assertEqual(fname, "c65681983.lua")
+            self.assertIn("Crossout Designator offline zip test", lua_src)
+            self.assertEqual(cat.get_lua(99999991), (None, None))
 
 
 if __name__ == "__main__":

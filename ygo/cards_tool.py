@@ -13,7 +13,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tarfile
 from typing import Any
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent if HERE.name == "ygo" else HERE
@@ -299,6 +301,57 @@ def discover_script_dir(explicit: Path | str | None = None) -> Path | None:
     return None
 
 
+def discover_script_zip(explicit: Path | str | None = None) -> Path | None:
+    if explicit is not None:
+        p = Path(explicit)
+        return p if p.is_file() else None
+    for p in _candidate_paths(["scripts.zip"]):
+        if p.is_file():
+            return p
+    return None
+
+
+def build_scripts_zip(dest_zip: Path | str, *, source_tar_gz: Path | str | None = None, source_dir: Path | str | None = None) -> Path:
+    """Build an O(1)-indexed `scripts.zip` from `.cache/mycard/script.tar.gz` or a `script/` directory."""
+    dest = Path(dest_zip)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".zip.tmp")
+
+    tar_path = Path(source_tar_gz) if source_tar_gz is not None else (REPO_ROOT / ".cache/mycard/script.tar.gz")
+    dir_path = Path(source_dir) if source_dir is not None else discover_script_dir()
+
+    written = 0
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if dir_path is not None and dir_path.is_dir():
+            for lua_file in sorted(dir_path.glob("*.lua")):
+                if lua_file.is_file():
+                    zf.writestr(lua_file.name, lua_file.read_bytes())
+                    written += 1
+        elif tar_path.is_file():
+            seen_names: set[str] = set()
+            with tarfile.open(tar_path, "r:gz") as tf:
+                for member in tf.getmembers():
+                    if not member.isfile() or not member.name.endswith(".lua"):
+                        continue
+                    base = Path(member.name).name
+                    if base in seen_names:
+                        continue
+                    extracted = tf.extractfile(member)
+                    if extracted is None:
+                        continue
+                    seen_names.add(base)
+                    zf.writestr(base, extracted.read())
+                    written += 1
+        else:
+            raise FileNotFoundError("Neither script/ directory nor .cache/mycard/script.tar.gz is available to build scripts.zip")
+
+    if written == 0:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError("No .lua scripts found while building scripts.zip")
+    tmp.replace(dest)
+    return dest
+
+
 def load_cards_db(db_path: Path | str | None = None) -> dict[int, dict[str, Any]]:
     """Load cards.cdb matching MyCard gframe/data_manager.cpp ReadDB exactly."""
     path = discover_db_path(db_path)
@@ -540,6 +593,7 @@ class CardCatalog:
         lflist_path: Path | str | None = None,
         strings_path: Path | str | None = None,
         script_dir: Path | str | None = None,
+        script_zip: Path | str | None = None,
         *,
         banlist_name: str | None = None,
         allow_wsl_lua: bool = True,
@@ -548,6 +602,7 @@ class CardCatalog:
         self.lflist_path = discover_lflist_path(lflist_path)
         self.strings_path = discover_strings_path(strings_path)
         self.script_dir = discover_script_dir(script_dir)
+        self.script_zip = discover_script_zip(script_zip)
         self.allow_wsl_lua = allow_wsl_lua
 
         self.cards = load_cards_db(self.db_path)
@@ -759,6 +814,17 @@ class CardCatalog:
                 p = self.script_dir / fname
                 if p.is_file():
                     return (fname, p.read_text(encoding="utf-8", errors="replace"))
+
+        if self.script_zip is not None and self.script_zip.is_file():
+            try:
+                with zipfile.ZipFile(self.script_zip, "r") as zf:
+                    names = set(zf.namelist())
+                    for cid in candidates:
+                        fname = f"c{cid}.lua"
+                        if fname in names:
+                            return (fname, zf.read(fname).decode("utf-8", errors="replace"))
+            except (OSError, zipfile.BadZipFile):
+                pass
 
         if os.name == "nt" and self.allow_wsl_lua:
             for cid in candidates:

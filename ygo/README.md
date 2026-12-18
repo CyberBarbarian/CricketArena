@@ -4,7 +4,7 @@
 
 基于 **MyCard YGOPro 原生 `libocgcore.so` + Lua 5.4.8 + 中文卡库（15,250 张卡 / 13,716 张卡效果脚本）+ `!2026.10` 禁限表**，纯 **Python 3.12+ 标准库**运行（零第三方 pip 依赖；已彻底退役旧 `ygo-agent` / Gym / NumPy 依赖，旧 `.cache/ygo` 仅保留作历史对照）。
 
-参赛 Bot 通过 JSONL 混合决策协议运行在 **WSL2 Linux 命名空间 + `libseccomp` 只读沙箱**中（无网络、无写盘、严格隐藏对手手牌/盖牌信息、单步超时或非法动作自动判负），并输出可 100% 确定性重放校验的标准 `.yrp2` 录像文件。
+参赛 Bot 通过 JSONL 混合决策协议运行在 **WSL2 Linux 命名空间 + `libseccomp` 只读沙箱**中（无网络、无写盘、严格隐藏对手手牌/盖牌信息、单步超时/非法动作/单回合单席死循环自动归责判负），并输出可 100% 确定性重放校验且被 YGOPro / MyCard 客户端直接识别的标准 `.yrp` 录像文件（兼容历史 `.yrp2`）。
 
 ---
 
@@ -29,8 +29,8 @@ python ygo/arena.py card banlist --tier limited --limit 20
 python ygo/arena.py duel --seed 42
 python ygo/arena.py duel --deck1 starter --bot1 starter --deck2 starter --bot2 battle --seed 42 --out .arena/ygo-mycard/demo-42
 
-# 5. 验证 .yrp2 录像确定性重放
-python ygo/arena.py replay .arena/ygo-mycard/demo-42/replay.yrp2
+# 5. 验证 .yrp / .yrp2 录像确定性重放
+python ygo/arena.py replay .arena/ygo-mycard/demo-42/replay.yrp
 ```
 
 > 历史回归牌组（`.cache/ygo/decks/*.ydk`）因包含 `!2026.10` 禁限变动卡或 Side 中的衍生物，仅用于引擎回归测试；如需调试旧牌表可显式加 `--no-banlist`（或 `--no-shuffle` 固定起手）。
@@ -69,7 +69,7 @@ python ygo/cards_tool.py archetypes 码丽丝
 每局输出目录包含：
 - `result.json`：对局状态（`finished` / `error`）、胜者（席位 `1`/`2`）、胜因、回合数、步数、终局 LP 及违规判负（`fault`）诊断。
 - `public_log.json`：不含对手未公开手牌/盖牌的赛后公开战报，可安全提供给下一轮复盘。
-- `replay.yrp2`：标准 YGOPro `.yrp2` 录像，可通过 `python ygo/arena.py replay <path>` 验证。
+- `replay.yrp`：标准 YGOPro / MyCard `.yrp` 录像（`YRP2` 格式），可直接放入客户端 `replay/` 目录观看或通过 `python ygo/arena.py replay <path>` 验证（同时兼容 `.yrp2`）。
 - `decisions.jsonl` / `seat1.ydk` / `seat2.ydk`：组织者侧完整留档（`decisions.jsonl` 仅供组织者排查，不公开给参赛席位）。
 
 ---

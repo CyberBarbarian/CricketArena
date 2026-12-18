@@ -256,6 +256,7 @@ def _run_judge_duel(
     sandbox: bool = True,
     no_banlist: bool = False,
     max_steps: int | None = None,
+    diagnostic_seat: int | None = None,
     names: tuple[str, str] | None = None,
     timeout: int = 210,
 ) -> dict[str, Any]:
@@ -275,6 +276,8 @@ def _run_judge_duel(
     ]
     if no_banlist:
         judge_args.append("--no-banlist")
+    if diagnostic_seat in (1, 2):
+        judge_args += ["--diagnostic-seat", str(diagnostic_seat)]
     if names is not None:
         judge_args += ["--name1", str(names[0]), "--name2", str(names[1])]
     if max_steps is not None and _judge_supports_max_steps():
@@ -311,7 +314,9 @@ def _run_judge_duel(
 
     result_path = out_dir / "result.json"
     public_log_path = out_dir / "public_log.json"
-    replay_path = out_dir / "replay.yrp2"
+    replay_path = out_dir / "replay.yrp"
+    if not replay_path.is_file() and (out_dir / "replay.yrp2").is_file():
+        replay_path = out_dir / "replay.yrp2"
 
     if result_path.is_file():
         result = json.loads(result_path.read_text(encoding="utf-8", errors="replace"))
@@ -617,7 +622,7 @@ Your goal is to build the strongest **legal deck (`deck.ydk`)** and **Python 3.1
                 if p.name != "__pycache__"
             )
             return {"ok": True, "kind": "directory", "path": rel_path, "entries": entries}
-        if target.suffix.lower() in (".cdb", ".so", ".yrp2", ".pyc"):
+        if target.suffix.lower() in (".cdb", ".so", ".yrp", ".yrp2", ".pyc", ".zip"):
             return {"ok": False, "error": f"Binary file ({target.name}); use search_cards / inspect_card instead."}
         raw = target.read_bytes()
         if b"\x00" in raw[:4096]:
@@ -1066,11 +1071,14 @@ class SeatToolRunner:
             out_dir=p_dir,
             seed=seed,
             sandbox=self.sandbox,
+            diagnostic_seat=my_seat,
         )
         res = run["result"]
         winner = res.get("winner")
         fault = res.get("fault")
         my_fault = fault if (isinstance(fault, dict) and fault.get("seat") == my_seat) else None
+        diag = res.get("diagnostics") if isinstance(res.get("diagnostics"), dict) else {}
+        my_stderr = diag.get("stderr") or ""
         summary = {
             "ok": res.get("status") == "finished" and my_fault is None,
             "practice_id": f"p{self.practice_count:02d}",
@@ -1085,8 +1093,9 @@ class SeatToolRunner:
             "turns": res.get("turns"),
             "steps": res.get("steps"),
             "final_lp": res.get("lp"),
-            "fault": fault,
+            "fault": {"seat": fault["seat"], "kind": fault["kind"], "prompt_msg": fault["prompt_msg"]} if isinstance(fault, dict) else None,
             "my_fault": my_fault,
+            **({"my_stderr": my_stderr} if my_stderr else {}),
             "error": res.get("error"),
             "elapsed_s": run["elapsed_s"],
             "key_events": _extract_public_events(run["public_log"], max_events=25),
@@ -1660,7 +1669,7 @@ def _render_report_md(summary: dict[str, Any]) -> str:
             "",
             "### Official Matches",
             "",
-            "| Game | Seat 1 (First) | Seat 2 (Second) | Seed | Status | Winner | Reason | Turns | Steps | Replay `.yrp2` |",
+            "| Game | Seat 1 (First) | Seat 2 (Second) | Seed | Status | Winner | Reason | Turns | Steps | Replay `.yrp` |",
             "|---|---|---|---:|---|---|---|---:|---:|---|",
         ]
         for g in r["games"]:

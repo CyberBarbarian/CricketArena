@@ -334,7 +334,9 @@ def cmd_duel(args: argparse.Namespace) -> int:
     proc = subprocess.run(wsl_runtime_cmd("duel", *judge_args))
 
     result_file = out / "result.json"
-    replay_file = out / "replay.yrp2"
+    replay_file = out / "replay.yrp"
+    if not replay_file.is_file() and (out / "replay.yrp2").is_file():
+        replay_file = out / "replay.yrp2"
     if result_file.is_file():
         res = json.loads(result_file.read_text(encoding="utf-8"))
         print("\n=== Duel Summary ===")
@@ -355,11 +357,11 @@ def cmd_duel(args: argparse.Namespace) -> int:
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
-    yrp2 = Path(args.yrp2)
-    if not yrp2.is_file():
-        raise SystemExit(f"Replay file not found: {yrp2}")
+    yrp = Path(args.yrp)
+    if not yrp.is_file():
+        raise SystemExit(f"Replay file not found: {yrp}")
     extra = ["--json"] if args.json else []
-    proc = subprocess.run(wsl_runtime_cmd("replay", to_linux_path(yrp2), *extra))
+    proc = subprocess.run(wsl_runtime_cmd("replay", to_linux_path(yrp), *extra))
     return proc.returncode
 
 
@@ -403,8 +405,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--trusted-local", dest="sandbox", action="store_false", help="Run trusted local bots without Linux sandbox")
     p_duel.add_argument("--no-banlist", action="store_true", help="Allow banlist-violating decks (e.g. legacy regressions)")
 
-    p_replay = sub.add_parser("replay", help="Verify a .yrp2 replay deterministically in WSL2")
-    p_replay.add_argument("yrp2", help="Path to replay.yrp2 file")
+    p_replay = sub.add_parser("replay", help="Verify a .yrp / .yrp2 replay deterministically in WSL2")
+    p_replay.add_argument("yrp", help="Path to replay.yrp (or legacy replay.yrp2) file")
     p_replay.add_argument("--json", action="store_true", help="Emit JSON output")
 
     args = parser.parse_args(raw_argv)
