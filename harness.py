@@ -1938,6 +1938,22 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                         last_ok, _, last_err = broker.snapshot_state()
                         if last_ok is not None:
                             answer = last_ok
+                        elif (
+                            proc.returncode == 0
+                            and restarts < 2
+                            and spec
+                            and argv[-1] == TASK
+                            and deadline - time.time() > 60
+                        ):
+                            restarts += 1
+                            resume = (
+                                TASK
+                                + " The previous client session exited without modifying or submitting an entry. "
+                                "Use your local workspace tools to read TASK.md, edit deck.json and bot/main.py, "
+                                "practice, and run python arena_cli.py submit before the deadline."
+                            )
+                            proc, reader, tail_buf = await launch([*argv[:-1], resume])
+                            continue
                         elif not answer and last_err is not None:
                             answer = last_err
                         elif not answer:

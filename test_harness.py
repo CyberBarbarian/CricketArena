@@ -129,6 +129,40 @@ Path('SUBMIT-1').touch()
             self.assertIn(p, cli(home, "status", 1)["entries"])
             self.assertTrue((home / "work" / p / "progress").is_file())
 
+    async def test_premature_zero_exit_without_submission_or_edits_restarts_live_client(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            p = cli(home, "init")["players"][0]
+            prepare(home, p, 1, [])
+            window = cli(home, "open")
+            keyfile = home / "seat.env"
+            keyfile.write_text("GEMINI_RELAY_API_KEY=first\nSEAT_ALT=second\n")
+            script = """
+from pathlib import Path
+import os, sys
+if os.environ['GEMINI_API_KEY'] == 'first':
+    # Simulate upstream gateway dropping tool declarations and returning plain text STOP (rc=0, zero edits).
+    print('No tools declared in this session.')
+    sys.exit(0)
+assert 'without modifying or submitting' in sys.argv[-1]
+Path('SUBMIT-1').touch()
+"""
+            result = await develop(
+                home,
+                window,
+                p,
+                [sys.executable, "-c", script, TASK],
+                spec={
+                    "client": "gemini",
+                    "env_file": str(keyfile),
+                    "api_key_env": "GEMINI_RELAY_API_KEY",
+                    "alternate_key_env": "SEAT_ALT",
+                },
+            )
+            self.assertEqual(result["restarts"], 1)
+            self.assertEqual(result["returncode"], 0)
+            self.assertIn(p, cli(home, "status", 1)["entries"])
+
     async def test_time_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
