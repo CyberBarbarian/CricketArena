@@ -779,6 +779,8 @@ def command(spec):
             flags = [*flags, "--model", model]
         else:
             flags = ["--model", model, *flags]
+    if client == "agy" and spec.get("effort"):
+        flags = ["--effort", str(spec["effort"]), *flags]
     return [*map(str, prefix)], [*flags, TASK]
 
 
@@ -1718,6 +1720,7 @@ def _continuation_argv(
     prompt: str,
     *,
     dsh_session_id: str | None = None,
+    agy_conversation_id: str | None = None,
 ) -> list[str]:
     """Construct continuation argv for a live client while preserving metering/relay flags."""
     client = spec.get("client")
@@ -1736,6 +1739,13 @@ def _continuation_argv(
         if "--session-id" in base_argv[:-1]:
             return [*base_argv[:-1], prompt]
         return [*base_argv[:-1], "--session-id", dsh_session_id, prompt]
+    if client == "agy" and agy_conversation_id:
+        head = base_argv[:-1]
+        if "--conversation" in head or "-r" in head or "--resume" in head:
+            return [*base_argv[:-1], prompt]
+        if len(base_argv) >= 2 and base_argv[-2] in ("-p", "--print", "--prompt"):
+            return [*base_argv[:-2], "--conversation", agy_conversation_id, base_argv[-2], prompt]
+        return [*base_argv[:-1], "--conversation", agy_conversation_id, prompt]
     return [*base_argv[:-1], prompt]
 
 
@@ -1867,7 +1877,23 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                 (persistent / f"receipt-{number}.json").write_bytes(encoded)
             return ans
 
-        if window.get("latency_compensation") and spec:
+        agy_observer = None
+        if spec and spec.get("client") == "agy":
+            from agy_meter import AgyStreamMeter, prepare_agy_argv, write_agy_settings
+            agy_settings_path = None
+            if spec.get("isolate_settings", True):
+                agy_settings_path = write_agy_settings(seat_runtime)
+            argv = prepare_agy_argv(
+                list(argv),
+                settings_path=agy_settings_path,
+                stream_json=spec.get("stream_json", True),
+            )
+            if window.get("latency_compensation"):
+                latency = LatencyBudget(start, deadline)
+                meter = agy_observer = AgyStreamMeter(latency)
+            else:
+                agy_observer = AgyStreamMeter(None)
+        elif window.get("latency_compensation") and spec:
             latency = LatencyBudget(start, deadline)
             if spec["client"] == "codex":
                 from codex_meter import CodexMeter
@@ -1876,7 +1902,7 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                 from relay_meter import RelayMeter
                 upstream = _client_base_url(spec)
                 check(upstream and spec["client"] in ("dsh","claude","gemini"),
-                      "compensation requires a supported relay or native Codex")
+                      "compensation requires a supported relay, native Codex, or native agy")
                 meter = RelayMeter(latency, dict(spec, base_url=upstream))
                 spec = dict(spec, base_url=await meter.start())
         env = build_client_env(seat_tmp, seat_runtime, spec=spec)
@@ -1889,9 +1915,19 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
         continuations = 0
         dsh_session_id: str | None = None
         parse_dsh_session = bool(spec and spec.get("client") == "dsh")
+        parse_stdout_lines = parse_dsh_session or agy_observer is not None
+
+        def _observe_stdout_line(raw_line: bytes):
+            nonlocal dsh_session_id
+            if parse_dsh_session:
+                sid = _parse_dsh_session_id_line(raw_line)
+                if sid:
+                    dsh_session_id = sid
+            if agy_observer is not None:
+                agy_observer.feed_line(raw_line)
 
         async def drain(child, tail_buf):
-            nonlocal count, dsh_session_id
+            nonlocal count
             line_buf = bytearray()
             line_overflow = False
             max_scan_line = 65536
@@ -1900,7 +1936,7 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                     tail_buf.extend(chunk)
                     if len(tail_buf) > 4096:
                         del tail_buf[:-4096]
-                    if parse_dsh_session:
+                    if parse_stdout_lines:
                         parts = chunk.split(b"\n")
                         if len(parts) == 1:
                             if not line_overflow:
@@ -1912,16 +1948,12 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                         else:
                             if not line_overflow and len(line_buf) + len(parts[0]) <= max_scan_line:
                                 line_buf.extend(parts[0])
-                                sid = _parse_dsh_session_id_line(bytes(line_buf))
-                                if sid:
-                                    dsh_session_id = sid
+                                _observe_stdout_line(bytes(line_buf))
                             line_buf.clear()
                             line_overflow = False
                             for mid in parts[1:-1]:
                                 if len(mid) <= max_scan_line:
-                                    sid = _parse_dsh_session_id_line(mid)
-                                    if sid:
-                                        dsh_session_id = sid
+                                    _observe_stdout_line(mid)
                             trailing = parts[-1]
                             if len(trailing) > max_scan_line:
                                 line_overflow = True
@@ -1932,10 +1964,8 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                         if spec and spec.get("trace_gemini"):
                             log.flush()
                         count += len(chunk)
-            if parse_dsh_session and line_buf and not line_overflow:
-                sid = _parse_dsh_session_id_line(bytes(line_buf))
-                if sid:
-                    dsh_session_id = sid
+            if parse_stdout_lines and line_buf and not line_overflow:
+                _observe_stdout_line(bytes(line_buf))
 
         async def finish_reader(task, tail_buf, child):
             if task is None:
@@ -2069,6 +2099,8 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                         ):
                             restarts += 1
                             dsh_session_id = None
+                            if agy_observer is not None:
+                                agy_observer.reset_conversation()
                             resume = (
                                 TASK
                                 + " The previous client session exited without modifying or submitting an entry. "
@@ -2116,7 +2148,13 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                                 number, seats, last_ok.get("sha256"), remaining
                             )
                             cont_argv = _continuation_argv(
-                                argv, spec, cont_prompt, dsh_session_id=dsh_session_id
+                                argv,
+                                spec,
+                                cont_prompt,
+                                dsh_session_id=dsh_session_id,
+                                agy_conversation_id=(
+                                    agy_observer.conversation_id if agy_observer is not None else None
+                                ),
                             )
                             proc, reader, tail_buf = await launch(cont_argv, is_continuation=True)
                             continue
