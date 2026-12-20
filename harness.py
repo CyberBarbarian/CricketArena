@@ -983,9 +983,9 @@ def _render_task_md(
     fmt_label = "two-player 1v1 Magic Commander (EDH)" if seats_count == 2 else f"{seats_count}-player Magic Commander (EDH)"
     seat_range = f"0..{seats_count - 1}"
     bracket_desc = {
-        1: "Bracket 1 (Exhibition): 0 Game Changers, 0 Permanent Fast Mana, no 2-card win/infinite combos, no Mass Land Denial.",
-        2: "Bracket 2 (Battlecruiser): 0 Game Changers, 0 Permanent Fast Mana, no 2-card win/infinite combos, no Mass Land Denial.",
-        3: "Bracket 3 (Clash): <= 3 Game Changers, 0 Permanent Fast Mana, no 2-card win/infinite combos, no Mass Land Denial.",
+        1: "Bracket 1 (Exhibition): 0 Game Changers, 0 Permanent Fast Mana, 0 extra-turn cards, no Commander Spellbook R/S/P/O combos, no Mass Land Denial.",
+        2: "Bracket 2 (Battlecruiser): 0 Game Changers, 0 Permanent Fast Mana, <= 1 extra-turn card, no Commander Spellbook R/S/P/O combos, no Mass Land Denial.",
+        3: "Bracket 3 (Clash): <= 3 Game Changers, 0 Permanent Fast Mana, <= 1 extra-turn card, no Commander Spellbook R/S/P combos (2-card/fast/lock/extra-turn/MLD combos or 1-card engines), no Mass Land Denial.",
         4: "Bracket 4 (High-Power): <= 6 Game Changers (<= 3 Permanent Fast Mana).",
         5: "Bracket 5 (Unlimited / cEDH): all legal Commander pool cards permitted.",
     }.get(bracket, f"Bracket {bracket}")
@@ -1060,6 +1060,8 @@ def prepare(home, player, number, previous, *, seats_count=None):
         shutil.copytree(ROOT / "starter", folder, ignore=shutil.ignore_patterns("__pycache__"))
     (folder / "rules").mkdir(exist_ok=True)
     shutil.copyfile(ROOT / "rules/pool.json", folder / "rules/pool.json")
+    if (ROOT / "rules/spellbook_brackets.json.gz").is_file():
+        shutil.copyfile(ROOT / "rules/spellbook_brackets.json.gz", folder / "rules/spellbook_brackets.json.gz")
     if (ROOT / "rules/cards.json").is_file():
         shutil.copyfile(ROOT / "rules/cards.json", folder / "rules/cards.json")
     fmt_file = folder / "rules/format.json"

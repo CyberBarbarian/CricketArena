@@ -245,11 +245,57 @@ class Trace(unittest.IsolatedAsyncioTestCase):
             # existing traces without failing on existing game directories.
             (round_dir / "results.json").unlink()
             (round_dir / expected_ids[0] / "timeline.json").unlink()
+            # Also leave an incomplete game directory (partial 1-line trace.jsonl, no result.json)
+            # as produced by an interrupted WSL run, and verify play_round cleans and reruns it.
+            broken_dir = round_dir / expected_ids[1]
+            shutil.rmtree(broken_dir)
+            broken_dir.mkdir()
+            (broken_dir / "trace.jsonl").write_bytes(b'{"partial": true}\n')
             verdict_resumed = await play_round(db, 1, round_dir, competition=False, concurrency=2)
             self.assertEqual(verdict_resumed["games"], 4)
             self.assertEqual(read(round_dir / "results.json"), results_raw)
+            self.assertTrue((broken_dir / "result.json").is_file())
             report = arena(["--db", str(db), "publish", "1", verdict_resumed["results"]], errors=True)
             self.assertEqual(sum(report["wins"].values()) + report["draws"], 4)
+
+    async def test_play_round_retries_transient_sandbox_supervisor_error(self):
+        import judge
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as temp:
+            home = Path(temp)
+            db = home / "season.sqlite"
+            cfg = home / "config.json"
+            cfg.write_text(json.dumps({
+                "players": ["alpha", "beta"],
+                "initial_minutes": 30,
+                "revision_minutes": 10,
+                "games_per_round": 2,
+            }), encoding="utf-8")
+            arena(["--db", str(db), "init", "--config", str(cfg)], errors=True)
+            arena(["--db", str(db), "open"], errors=True)
+            for name, deck in (("alpha", "elves"), ("beta", "goblins")):
+                cand = home / f"cand-{name}"
+                shutil.copytree(ROOT / "starter", cand, ignore=shutil.ignore_patterns("__pycache__"))
+                shutil.copyfile(ROOT / "fixtures" / f"{deck}.json", cand / "deck.json")
+                arena(["--db", str(db), "submit", "1", name, str(cand)], errors=True)
+            arena(["--db", str(db), "freeze", "1", "--early"], errors=True)
+
+            real_play = judge.play
+            calls = {"n": 0}
+
+            async def flaky_play(stage, out, *, competition=True):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    out.mkdir(parents=True, exist_ok=True)
+                    (out / "trace.jsonl").write_bytes(b'{"partial": true}\n')
+                    raise RuntimeError("sandbox supervisor did not shut down")
+                return await real_play(stage, out, competition=competition)
+
+            with patch.object(judge, "play", side_effect=flaky_play):
+                verdict = await play_round(db, 1, home / "round-1", competition=False, concurrency=1)
+            self.assertEqual(calls["n"], 3)
+            self.assertEqual(verdict["games"], 2)
 
 
 if __name__ == "__main__":

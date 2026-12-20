@@ -283,8 +283,19 @@ class CardSearchFilterTests(unittest.TestCase):
             card_search.format_card_line("Armageddon", self.cards["Armageddon"], show_preview=False),
         )
         winter_line = card_search.format_card_line("Winter Orb", self.cards["Winter Orb"], show_preview=False)
-        self.assertIn("[GC: Disruption]", winter_line)
         self.assertIn("[MLD]", winter_line)
+        self.assertIn(
+            "[GC: Disruption]",
+            card_search.format_card_line("Drannith Magistrate", self.cards["Drannith Magistrate"], show_preview=False),
+        )
+        self.assertIn(
+            "[Extra Turn]",
+            card_search.format_card_line("Time Warp", self.cards["Time Warp"], show_preview=False),
+        )
+        self.assertIn(
+            "[1-Card Combo]",
+            card_search.format_card_line("Doomsday", self.cards["Doomsday"], show_preview=False),
+        )
         self.assertNotIn(
             "[GC:",
             card_search.format_card_line("Sol Ring", self.cards["Sol Ring"], show_preview=False),
@@ -332,6 +343,7 @@ class CardSearchCLITests(unittest.TestCase):
         shutil.copyfile(ROOT / "starter" / "deck.json", cls.ws / "deck.json")
         shutil.copyfile(CARDS_PATH, cls.ws / "rules" / "cards.json")
         shutil.copyfile(POOL_PATH, cls.ws / "rules" / "pool.json")
+        shutil.copyfile(ROOT / "rules" / "spellbook_brackets.json.gz", cls.ws / "rules" / "spellbook_brackets.json.gz")
 
     @classmethod
     def tearDownClass(cls):

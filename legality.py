@@ -1,16 +1,27 @@
-"""Offline Commander construction checks for CricketArena's 100-card format."""
+"""Offline Commander construction checks for CricketArena's 100-card format.
+
+Bracket classification (Brackets 1-5) is backed by an offline snapshot of the
+authoritative Commander Spellbook combo database (`SpaceCowMedia/commander-spellbook-backend`)
+and official Scryfall card tags (`is:gamechanger`, `otag:mass-land-denial`, `otag:extra-turn`),
+synced into `rules/spellbook_brackets.json.gz` via `tools/sync_spellbook.py`.
+"""
+import gzip
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 _SOURCE = Path(__file__)
 _POOL_BYTES = (_SOURCE.parent / "rules" / "pool.json").read_bytes()
+_SPELLBOOK_PATH = _SOURCE.parent / "rules" / "spellbook_brackets.json.gz"
+_SPELLBOOK_BYTES = _SPELLBOOK_PATH.read_bytes()
 RULES_ID = "edh-" + hashlib.sha256(
-    _SOURCE.read_bytes().replace(b"\r\n", b"\n") + _POOL_BYTES
+    _SOURCE.read_bytes().replace(b"\r\n", b"\n") + _POOL_BYTES + _SPELLBOOK_BYTES
 ).hexdigest()
 _POOL = json.loads(_POOL_BYTES)
+_SPELLBOOK = json.loads(gzip.decompress(_SPELLBOOK_BYTES).decode("utf-8"))
 del _POOL_BYTES
+del _SPELLBOOK_BYTES
 
 PERMANENT_FAST_MANA = frozenset({
     "Ancient Tomb",
@@ -27,7 +38,7 @@ PERMANENT_FAST_MANA = frozenset({
     "Serra's Sanctum",
 })
 
-GAME_CHANGERS: dict[str, str] = {
+_GC_CATEGORY_HINTS: dict[str, str] = {
     **{name: "Permanent Fast Mana" for name in sorted(PERMANENT_FAST_MANA)},
     # Tutors
     "Crop Rotation": "Tutors",
@@ -49,37 +60,25 @@ GAME_CHANGERS: dict[str, str] = {
     "Aura Shards": "Disruption",
     "Braids, Cabal Minion": "Disruption",
     "Cyclonic Rift": "Disruption",
-    "Deadly Rollick": "Disruption",
-    "Deflecting Swat": "Disruption",
     "Drannith Magistrate": "Disruption",
     "Farewell": "Disruption",
     "Fierce Guardianship": "Disruption",
-    "Force of Negation": "Disruption",
     "Force of Will": "Disruption",
     "Glacial Chasm": "Disruption",
     "Grand Arbiter Augustin IV": "Disruption",
     "Humility": "Disruption",
-    "Jin-Gitaxias, Core Augur": "Disruption",
     "Narset, Parter of Veils": "Disruption",
     "Notion Thief": "Disruption",
     "Opposition Agent": "Disruption",
     "Orcish Bowmasters": "Disruption",
-    "Static Orb": "Disruption",
-    "Sway of the Stars": "Disruption",
     "Teferi's Protection": "Disruption",
     "Tergrid, God of Fright": "Disruption",
     "The Tabernacle at Pendrell Vale": "Disruption",
-    "Trinisphere": "Disruption",
-    "Vorinclex, Voice of Hunger": "Disruption",
-    "Winter Orb": "Disruption",
     # Resource Advantage
     "Bolas's Citadel": "Resource Advantage",
-    "Consecrated Sphinx": "Resource Advantage",
-    "Expropriate": "Resource Advantage",
     "Field of the Dead": "Resource Advantage",
     "Griselbrand": "Resource Advantage",
     "Jeska's Will": "Resource Advantage",
-    "Kinnan, Bonder Prodigy": "Resource Advantage",
     "Mana Drain": "Resource Advantage",
     "Necropotence": "Resource Advantage",
     "Rhystic Study": "Resource Advantage",
@@ -87,103 +86,92 @@ GAME_CHANGERS: dict[str, str] = {
     "Smothering Tithe": "Resource Advantage",
     "Sylvan Primordial": "Resource Advantage",
     "The One Ring": "Resource Advantage",
-    "Time Warp": "Resource Advantage",
-    "Trouble in Pairs": "Resource Advantage",
-    "Urza, Lord High Artificer": "Resource Advantage",
-    "Winota, Joiner of Forces": "Resource Advantage",
-    "Yuriko, the Tiger's Shadow": "Resource Advantage",
     # Combo Pieces
     "Ad Nauseam": "Combo Pieces",
-    "Coalition Victory": "Combo Pieces",
     "Displacer Kitten": "Combo Pieces",
-    "Food Chain": "Combo Pieces",
-    "Panoptic Mirror": "Combo Pieces",
     "Thassa's Oracle": "Combo Pieces",
     "Underworld Breach": "Combo Pieces",
 }
 
-MASS_LAND_DENIAL = frozenset({
-    "Apocalypse",
-    "Armageddon",
-    "Back to Basics",
-    "Blood Moon",
-    "Catastrophe",
-    "Contamination",
-    "Decree of Annihilation",
-    "Hall of Gemstone",
-    "Hokori, Dust Drinker",
-    "Jokulhaups",
-    "Magus of the Moon",
-    "Nether Void",
-    "Obliterate",
-    "Ravages of War",
-    "Rising Waters",
-    "Ruination",
-    "Stasis",
-    "Static Orb",
-    "Sunder",
-    "The Tabernacle at Pendrell Vale",
-    "Winter Orb",
-})
+GAME_CHANGERS: dict[str, str] = {
+    name: _GC_CATEGORY_HINTS.get(name, "Game Changer")
+    for name in sorted(set(_SPELLBOOK["game_changers"]) | PERMANENT_FAST_MANA)
+}
 
+MASS_LAND_DENIAL = frozenset(_SPELLBOOK["mass_land_denial"])
+EXTRA_TURNS = frozenset(_SPELLBOOK["extra_turns"])
+
+# Single-card library-emptying combo engines forbidden in Brackets 1-3 even if
+# paired with an uncataloged pile.
 ONE_CARD_COMBO_ENGINES = frozenset({
+    "Doomsday",
     "Hermit Druid",
 })
 
-TWO_CARD_COMBOS: tuple[tuple[str, str], ...] = (
-    ("Thassa's Oracle", "Demonic Consultation"),
-    ("Thassa's Oracle", "Tainted Pact"),
-    ("Laboratory Maniac", "Demonic Consultation"),
-    ("Laboratory Maniac", "Tainted Pact"),
-    ("Jace, Wielder of Mysteries", "Demonic Consultation"),
-    ("Jace, Wielder of Mysteries", "Tainted Pact"),
-    ("Exquisite Blood", "Sanguine Bond"),
-    ("Exquisite Blood", "Vito, Thorn of the Dusk Rose"),
-    ("Exquisite Blood", "Marauding Blight-Priest"),
-    ("Heliod, Sun-Crowned", "Walking Ballista"),
-    ("Heliod, Sun-Crowned", "Triskelion"),
-    ("Kiki-Jiki, Mirror Breaker", "Zealous Conscripts"),
-    ("Kiki-Jiki, Mirror Breaker", "Pestermite"),
-    ("Kiki-Jiki, Mirror Breaker", "Deceiver Exarch"),
-    ("Kiki-Jiki, Mirror Breaker", "Village Bell-Ringer"),
-    ("Kiki-Jiki, Mirror Breaker", "Felidar Guardian"),
-    ("Kiki-Jiki, Mirror Breaker", "Combat Celebrant"),
-    ("Splinter Twin", "Zealous Conscripts"),
-    ("Splinter Twin", "Pestermite"),
-    ("Splinter Twin", "Deceiver Exarch"),
-    ("Splinter Twin", "Village Bell-Ringer"),
-    ("Splinter Twin", "Felidar Guardian"),
-    ("Splinter Twin", "Combat Celebrant"),
-    ("Niv-Mizzet, Parun", "Curiosity"),
-    ("Niv-Mizzet, Parun", "Ophidian Eye"),
-    ("Niv-Mizzet, Parun", "Tandem Lookout"),
-    ("Niv-Mizzet, the Firemind", "Curiosity"),
-    ("Niv-Mizzet, the Firemind", "Ophidian Eye"),
-    ("Niv-Mizzet, the Firemind", "Tandem Lookout"),
-    ("Isochron Scepter", "Dramatic Reversal"),
-    ("Basalt Monolith", "Rings of Brighthearth"),
-    ("Basalt Monolith", "Power Artifact"),
-    ("Grim Monolith", "Rings of Brighthearth"),
-    ("Grim Monolith", "Power Artifact"),
-    ("Devoted Druid", "Swift Reconfiguration"),
-    ("Devoted Druid", "Vizier of Remedies"),
-    ("Dualcaster Mage", "Twinflame"),
-    ("Dualcaster Mage", "Heat Shimmer"),
-    ("Dualcaster Mage", "Molten Duplication"),
-    ("Witherbloom Apprentice", "Chain of Smog"),
-    ("Professor Onyx", "Chain of Smog"),
-    ("Godo, Bandit Warlord", "Helm of the Host"),
-    ("Time Sieve", "Thopter Assembly"),
-    ("Painter's Servant", "Grindstone"),
-    ("Helm of Obedience", "Rest in Peace"),
-    ("Helm of Obedience", "Leyline of the Void"),
-    ("Food Chain", "Squee, the Immortal"),
-    ("Food Chain", "Misthollow Griffin"),
-    ("Food Chain", "Eternal Scourge"),
-    ("Malcolm, Keen-Eyed Navigator", "Glint-Horn Buccaneer"),
-    ("Stella Lee, Wild Card", "Cerulean Wisps"),
-    ("Stella Lee, Wild Card", "Twisted Fealty"),
+SPELLBOOK_METADATA: dict = {
+    "source": _SPELLBOOK.get("source"),
+    "timestamp": _SPELLBOOK.get("spellbook_timestamp"),
+    "version": _SPELLBOOK.get("spellbook_version"),
+    "stats": _SPELLBOOK.get("stats"),
+}
+
+_TAG_SEVERITY = {"R": 4, "S": 3, "P": 2, "O": 1}
+_SB_CARDS: tuple[str, ...] = tuple(_SPELLBOOK["cards"])
+_SB_NAME_TO_IDX: dict[str, int] = {name: idx for idx, name in enumerate(_SB_CARDS)}
+_SB_INDEX: dict[int, list[tuple[str, str, tuple[int, ...], int]]] = defaultdict(list)
+
+for _tag in ("R", "S", "P", "O"):
+    for _vid, _idxs, _cmd_mask in _SPELLBOOK["combos"].get(_tag, ()):
+        _idx_tuple = tuple(_idxs)
+        if _idx_tuple:
+            _SB_INDEX[_idx_tuple[0]].append((_tag, _vid, _idx_tuple, int(_cmd_mask)))
+
+# Backwards-compatible exported tuple of 2-card combos from the synced Spellbook R/S/P tiers.
+TWO_CARD_COMBOS: tuple[tuple[str, str], ...] = tuple(
+    sorted(
+        {
+            tuple(sorted((_SB_CARDS[i], _SB_CARDS[j])))
+            for _tag in ("R", "S", "P")
+            for _, _idxs, _ in _SPELLBOOK["combos"].get(_tag, ())
+            if len(_idxs) == 2
+            for i, j in ((_idxs[0], _idxs[1]),)
+        }
+    )
 )
+
+
+def _find_spellbook_combos(present: set[str], commanders: set[str]) -> list[dict]:
+    """Match all Commander Spellbook R/S/P/O combos present in the 100-card deck."""
+    present_ids = {_SB_NAME_TO_IDX[n] for n in present if n in _SB_NAME_TO_IDX}
+    cmd_ids = {_SB_NAME_TO_IDX[n] for n in commanders if n in _SB_NAME_TO_IDX}
+    hits: list[dict] = []
+    for trigger_id in present_ids:
+        bucket = _SB_INDEX.get(trigger_id)
+        if not bucket:
+            continue
+        for tag, vid, idxs, cmd_mask in bucket:
+            matched = True
+            for bit, cid in enumerate(idxs):
+                if cmd_mask & (1 << bit):
+                    if cid not in cmd_ids:
+                        matched = False
+                        break
+                elif cid not in present_ids:
+                    matched = False
+                    break
+            if matched:
+                # Put commanders first, then alphabetical, for clean deterministic display.
+                names = sorted(
+                    (_SB_CARDS[cid] for cid in idxs),
+                    key=lambda n: (0 if n in commanders else 1, n),
+                )
+                hits.append({
+                    "id": vid,
+                    "bracket_tag": tag,
+                    "cards": names,
+                })
+    hits.sort(key=lambda c: (-_TAG_SEVERITY[c["bracket_tag"]], len(c["cards"]), c["cards"], c["id"]))
+    return hits
 
 
 def _validate_bracket(bracket) -> int:
@@ -232,15 +220,17 @@ def rules_id_for(bracket=5, extra_banned=()) -> str:
 
 
 def classify_deck_bracket(deck) -> dict:
-    """Classify a deck's minimum Commander Bracket (2..5) and restricted card breakdown."""
+    """Classify a deck's minimum Commander Bracket (2..5) using Commander Spellbook & Scryfall tags."""
     if not isinstance(deck, dict):
         raise ValueError("invalid deck fields")
     raw_cmd = deck.get("commanders", ())
     raw_main = deck.get("main", {})
+    commanders: set[str] = set()
     present: set[str] = set()
     if isinstance(raw_cmd, (list, tuple)):
         for name in raw_cmd:
             if isinstance(name, str) and name:
+                commanders.add(name)
                 present.add(name)
     if isinstance(raw_main, dict):
         for name, qty in raw_main.items():
@@ -250,29 +240,53 @@ def classify_deck_bracket(deck) -> dict:
     game_changers = sorted(name for name in present if name in GAME_CHANGERS)
     fast_mana = sorted(name for name in present if name in PERMANENT_FAST_MANA)
     mld = sorted(name for name in present if name in MASS_LAND_DENIAL)
-    two_card_combos = [[a, b] for a, b in TWO_CARD_COMBOS if a in present and b in present]
+    extra_turns = sorted(name for name in present if name in EXTRA_TURNS)
     one_card_engines = sorted(name for name in present if name in ONE_CARD_COMBO_ENGINES)
+
+    all_combos = _find_spellbook_combos(present, commanders)
+    b4_combos = [c for c in all_combos if c["bracket_tag"] in ("R", "S", "P")]
+    oddball_combos = [c for c in all_combos if c["bracket_tag"] == "O"]
+    two_card_combos = [list(c["cards"]) for c in b4_combos if len(c["cards"]) == 2]
+
+    tags_present = {c["bracket_tag"] for c in all_combos}
+    if len(game_changers) > 3 or len(extra_turns) >= 2 or mld or "R" in tags_present:
+        spellbook_tag = "R"
+    elif "S" in tags_present or one_card_engines:
+        spellbook_tag = "S"
+    elif "P" in tags_present or game_changers:
+        spellbook_tag = "P"
+    elif "O" in tags_present:
+        spellbook_tag = "O"
+    elif extra_turns:
+        spellbook_tag = "C"
+    else:
+        spellbook_tag = "E"
 
     gc_count = len(game_changers)
     fm_count = len(fast_mana)
-    has_mld_or_combo = bool(mld or two_card_combos or one_card_engines)
+    has_b4_restriction = bool(mld or one_card_engines or b4_combos or len(extra_turns) >= 2)
+    has_b3_restriction = bool(oddball_combos)
 
-    if gc_count == 0 and fm_count == 0 and not has_mld_or_combo:
-        min_bracket = 2
-    elif gc_count <= 3 and fm_count == 0 and not has_mld_or_combo:
-        min_bracket = 3
-    elif gc_count <= 6 and fm_count <= 3:
-        min_bracket = 4
-    else:
+    if gc_count > 6 or fm_count > 3:
         min_bracket = 5
+    elif gc_count > 3 or fm_count > 0 or has_b4_restriction:
+        min_bracket = 4
+    elif gc_count > 0 or has_b3_restriction:
+        min_bracket = 3
+    else:
+        min_bracket = 2
 
     return {
         "min_bracket": min_bracket,
+        "spellbook_tag": spellbook_tag,
         "game_changers": game_changers,
         "fast_mana": fast_mana,
         "mld": mld,
+        "extra_turns": extra_turns,
         "two_card_combos": two_card_combos,
         "one_card_engines": one_card_engines,
+        "spellbook_combos": b4_combos,
+        "oddball_combos": oddball_combos,
     }
 
 
@@ -304,6 +318,13 @@ def _pair(names, cards):
         if "partner" in left and left["partner"] == right.get("partner"):
             return True
     return False
+
+
+def _format_combos(combos: list[dict], limit: int = 5) -> str:
+    shown = [f"{' + '.join(c['cards'])} [{c['bracket_tag']}:{c['id']}]" for c in combos[:limit]]
+    if len(combos) > limit:
+        shown.append(f"... (+{len(combos) - limit} more)")
+    return "; ".join(shown)
 
 
 def validate_deck(deck, *, bracket=None, extra_banned=None):
@@ -382,16 +403,31 @@ def validate_deck(deck, *, bracket=None, extra_banned=None):
                 f"Bracket {bracket} forbids Mass Land Denial "
                 f"({len(info['mld'])} found): {', '.join(info['mld'])}"
             )
+        if bracket == 1 and info["extra_turns"]:
+            raise ValueError(
+                f"Bracket 1 forbids extra-turn cards "
+                f"({len(info['extra_turns'])} found): {', '.join(info['extra_turns'])}"
+            )
+        if bracket in (2, 3) and len(info["extra_turns"]) >= 2:
+            raise ValueError(
+                f"Bracket {bracket} forbids chaining extra turns (at most 1 extra-turn card; "
+                f"{len(info['extra_turns'])} found): {', '.join(info['extra_turns'])}"
+            )
         if bracket <= 3 and info["one_card_engines"]:
             raise ValueError(
                 f"Bracket {bracket} forbids one-card combo engines "
                 f"({len(info['one_card_engines'])} found): {', '.join(info['one_card_engines'])}"
             )
-        if bracket <= 3 and info["two_card_combos"]:
-            combos_str = "; ".join(f"{a} + {b}" for a, b in info["two_card_combos"])
+        if bracket <= 3 and info["spellbook_combos"]:
+            label = "two-card combos" if info["two_card_combos"] else "Commander Spellbook R/S/P combos"
             raise ValueError(
-                f"Bracket {bracket} forbids two-card combos "
-                f"({len(info['two_card_combos'])} found): {combos_str}"
+                f"Bracket {bracket} forbids {label} "
+                f"({len(info['spellbook_combos'])} found): {_format_combos(info['spellbook_combos'])}"
+            )
+        if bracket <= 2 and info["oddball_combos"]:
+            raise ValueError(
+                f"Bracket {bracket} forbids Commander Spellbook Oddball combos "
+                f"({len(info['oddball_combos'])} found): {_format_combos(info['oddball_combos'])}"
             )
         if bracket == 4 and len(info["fast_mana"]) > 3:
             raise ValueError(
@@ -403,4 +439,3 @@ def validate_deck(deck, *, bracket=None, extra_banned=None):
                 f"Bracket 4 allows at most 6 Game Changers "
                 f"({len(info['game_changers'])} found): {', '.join(info['game_changers'])}"
             )
-

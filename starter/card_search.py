@@ -111,6 +111,7 @@ def _load_bracket_context(explicit_catalog: Path | None = None, legality_mod=Non
     game_changers = dict(getattr(legality_mod, "GAME_CHANGERS", {})) if legality_mod else {}
     fast_mana = frozenset(getattr(legality_mod, "PERMANENT_FAST_MANA", ())) if legality_mod else frozenset()
     mld = frozenset(getattr(legality_mod, "MASS_LAND_DENIAL", ())) if legality_mod else frozenset()
+    extra_turns = frozenset(getattr(legality_mod, "EXTRA_TURNS", ())) if legality_mod else frozenset()
     one_card_engines = (
         frozenset(getattr(legality_mod, "ONE_CARD_COMBO_ENGINES", ())) if legality_mod else frozenset()
     )
@@ -127,6 +128,7 @@ def _load_bracket_context(explicit_catalog: Path | None = None, legality_mod=Non
         "game_changers": game_changers,
         "fast_mana": fast_mana,
         "mld": mld,
+        "extra_turns": extra_turns,
         "one_card_engines": one_card_engines,
         "default_bracket": default_bracket,
         "extra_banned": frozenset(extra_banned),
@@ -142,6 +144,8 @@ def _card_bracket_tags(name: str, bracket_ctx: dict | None = None) -> list[str]:
         tags.append(f"[GC: {short_cat}]")
     if name in ctx["mld"]:
         tags.append("[MLD]")
+    if name in ctx.get("extra_turns", ()):
+        tags.append("[Extra Turn]")
     if name in ctx["one_card_engines"]:
         tags.append("[1-Card Combo]")
     if name in ctx["extra_banned"]:
@@ -158,6 +162,7 @@ def _annotate_card_json(name: str, card: dict, bracket_ctx: dict | None = None) 
         "game_changer_category": gc_cat,
         "fast_mana": name in ctx["fast_mana"],
         "mld": name in ctx["mld"],
+        "extra_turn": name in ctx.get("extra_turns", ()),
         "bracket_tags": _card_bracket_tags(name, ctx),
     }
 
@@ -319,6 +324,8 @@ def filter_cards(
             excluded |= ctx["fast_mana"] | ctx["mld"] | ctx["one_card_engines"]
         if max_bracket <= 2:
             excluded |= set(ctx["game_changers"])
+        if max_bracket == 1:
+            excluded |= ctx.get("extra_turns", frozenset())
     elif extra_banned is not None:
         excluded.update(extra_banned)
 
@@ -643,7 +650,9 @@ def analyze_deck(
         "game_changers": bracket_info["game_changers"],
         "fast_mana": bracket_info["fast_mana"],
         "mld": bracket_info["mld"],
+        "extra_turns": bracket_info.get("extra_turns", []),
         "two_card_combos": bracket_info["two_card_combos"],
+        "spellbook_combos": bracket_info.get("spellbook_combos", []),
         "one_card_engines": bracket_info["one_card_engines"],
         "bracket": bracket_info,
         "commanders": commander_info,
@@ -693,7 +702,15 @@ def format_deck_report(path: Path, report: dict) -> str:
         lines.append(f"Permanent Fast Mana ({len(fms)}): {', '.join(fms) if fms else 'none'}")
         mlds = report.get("mld", [])
         lines.append(f"Mass Land Denial ({len(mlds)}): {', '.join(mlds) if mlds else 'none'}")
-        combos = [f"{a} + {b}" for a, b in report.get("two_card_combos", [])]
+        ets = report.get("extra_turns", [])
+        lines.append(f"Extra Turns ({len(ets)}): {', '.join(ets) if ets else 'none'}")
+        sb_combos = report.get("spellbook_combos", [])
+        if sb_combos:
+            combos = [f"{' + '.join(c['cards'])} [{c['bracket_tag']}:{c['id']}]" for c in sb_combos[:10]]
+            if len(sb_combos) > 10:
+                combos.append(f"... (+{len(sb_combos) - 10} more)")
+        else:
+            combos = [f"{a} + {b}" for a, b in report.get("two_card_combos", [])]
         combos.extend(f"{e} (1-card engine)" for e in report.get("one_card_engines", []))
         lines.append(f"Detected Combos ({len(combos)}): {'; '.join(combos) if combos else 'none'}")
 

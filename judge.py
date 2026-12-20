@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -632,6 +633,20 @@ async def replay(trace, expected_info=None, *, timeline=None, binary=ENGINE, on_
     raise ValueError("incomplete trace")
 
 
+def _game_complete(directory: Path) -> bool:
+    return (directory / "result.json").is_file() and (directory / "trace.jsonl").is_file()
+
+
+def _is_transient_sandbox_error(exc: Exception) -> bool:
+    if not isinstance(exc, RuntimeError):
+        return False
+    msg = str(exc)
+    return (
+        "sandbox supervisor did not shut down" in msg
+        or "Linux sandbox startup failed" in msg
+    )
+
+
 async def play_round(db, number, out, *, competition=True, concurrency=4):
     """Stage and run up to `concurrency` games in parallel. Reuse only complete, verified traces on resume."""
     def cli(*args):
@@ -652,8 +667,18 @@ async def play_round(db, number, out, *, competition=True, concurrency=4):
                 info = snapshot(stage)
                 if competition:
                     info["runtime"] = "isolated-v1"
+                if directory.exists() and not _game_complete(directory):
+                    shutil.rmtree(directory, ignore_errors=True)
                 if not directory.exists():
-                    print(json.dumps(await play(stage, directory, competition=competition)), flush=True)
+                    for attempt in range(3):
+                        try:
+                            print(json.dumps(await play(stage, directory, competition=competition)), flush=True)
+                            break
+                        except RuntimeError as exc:
+                            if not _is_transient_sandbox_error(exc) or attempt == 2:
+                                raise
+                            shutil.rmtree(directory, ignore_errors=True)
+                            await asyncio.sleep(0.5 * (attempt + 1))
                 timeline = []
                 result = await replay(directory / "trace.jsonl", info, timeline=timeline)
                 (directory / "timeline.json").write_bytes(encode(timeline))

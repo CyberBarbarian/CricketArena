@@ -6,11 +6,13 @@ from unittest.mock import patch
 
 import legality
 from legality import (
+    EXTRA_TURNS,
     GAME_CHANGERS,
     MASS_LAND_DENIAL,
     ONE_CARD_COMBO_ENGINES,
     PERMANENT_FAST_MANA,
     RULES_ID,
+    SPELLBOOK_METADATA,
     TWO_CARD_COMBOS,
     classify_deck_bracket,
     load_format_defaults,
@@ -101,7 +103,13 @@ class Legality(unittest.TestCase):
         self.assertTrue(PERMANENT_FAST_MANA <= pool_cards)
         self.assertTrue(set(GAME_CHANGERS) <= pool_cards)
         self.assertTrue(MASS_LAND_DENIAL <= pool_cards)
+        self.assertGreaterEqual(len(MASS_LAND_DENIAL), 100)
+        self.assertTrue(EXTRA_TURNS <= pool_cards)
+        self.assertGreaterEqual(len(EXTRA_TURNS), 40)
         self.assertTrue(ONE_CARD_COMBO_ENGINES <= pool_cards)
+        self.assertIn("Doomsday", ONE_CARD_COMBO_ENGINES)
+        self.assertIn("Hermit Druid", ONE_CARD_COMBO_ENGINES)
+        self.assertGreaterEqual(SPELLBOOK_METADATA["stats"]["total_combos"], 20000)
         self.assertEqual(
             PERMANENT_FAST_MANA,
             {name for name, cat in GAME_CHANGERS.items() if cat == "Permanent Fast Mana"},
@@ -112,8 +120,10 @@ class Legality(unittest.TestCase):
             "Disruption",
             "Resource Advantage",
             "Combo Pieces",
+            "Game Changer",
         }
         self.assertTrue(set(GAME_CHANGERS.values()) <= valid_categories)
+        self.assertGreaterEqual(len(TWO_CARD_COMBOS), 2500)
         for card_a, card_b in TWO_CARD_COMBOS:
             self.assertIn(card_a, pool_cards)
             self.assertIn(card_b, pool_cards)
@@ -220,6 +230,73 @@ class Legality(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Bracket 3 forbids one-card combo engines"):
             validate_deck(hermit_deck, bracket=3)
         validate_deck(hermit_deck, bracket=4)
+
+        # Doomsday + Thassa's Oracle (Commander Spellbook 1295-3189, tag S) AND Doomsday alone -> Bracket 4+.
+        doomsday_oracle = deck(
+            "Oloro, Ageless Ascetic",
+            land="Swamp",
+            **{"Doomsday": 1, "Thassa's Oracle": 1},
+        )
+        info_dd = classify_deck_bracket(doomsday_oracle)
+        self.assertEqual(info_dd["min_bracket"], 4)
+        self.assertEqual(info_dd["spellbook_tag"], "S")
+        self.assertTrue(any(c["id"] == "1295-3189" for c in info_dd["spellbook_combos"]))
+        self.assertIn("Doomsday", info_dd["one_card_engines"])
+        with self.assertRaises(ValueError):
+            validate_deck(doomsday_oracle, bracket=3)
+        validate_deck(doomsday_oracle, bracket=4)
+
+        doomsday_alone = deck("Oloro, Ageless Ascetic", land="Swamp", **{"Doomsday": 1})
+        self.assertEqual(classify_deck_bracket(doomsday_alone)["min_bracket"], 4)
+        with self.assertRaisesRegex(ValueError, "one-card combo engines"):
+            validate_deck(doomsday_alone, bracket=3)
+
+        # Spellbook Powerful (P) 2-card instant kill (Wound Reflection + Rush of Dread) -> forbidden in Bracket 3.
+        powerful_combo = deck(
+            "Oloro, Ageless Ascetic",
+            land="Swamp",
+            **{"Wound Reflection": 1, "Rush of Dread": 1},
+        )
+        info_p = classify_deck_bracket(powerful_combo)
+        self.assertEqual(info_p["min_bracket"], 4)
+        self.assertEqual(info_p["spellbook_tag"], "P")
+        with self.assertRaisesRegex(ValueError, "Bracket 3 forbids two-card combos"):
+            validate_deck(powerful_combo, bracket=3)
+        validate_deck(powerful_combo, bracket=4)
+
+        # Extra-turn chaining: 1 extra-turn card rejected in Bracket 1, allowed in Bracket 2-3;
+        # >= 2 extra-turn cards rejected in Bracket 2-3, allowed in Bracket 4.
+        one_et = deck("Aesi, Tyrant of Gyre Strait", land="Island", **{"Time Warp": 1})
+        self.assertEqual(classify_deck_bracket(one_et)["extra_turns"], ["Time Warp"])
+        self.assertEqual(classify_deck_bracket(one_et)["spellbook_tag"], "C")
+        with self.assertRaisesRegex(ValueError, "Bracket 1 forbids extra-turn cards"):
+            validate_deck(one_et, bracket=1)
+        validate_deck(one_et, bracket=2)
+        validate_deck(one_et, bracket=3)
+
+        two_et = deck(
+            "Aesi, Tyrant of Gyre Strait",
+            land="Island",
+            **{"Time Warp": 1, "Temporal Manipulation": 1},
+        )
+        self.assertEqual(classify_deck_bracket(two_et)["min_bracket"], 4)
+        self.assertEqual(classify_deck_bracket(two_et)["spellbook_tag"], "R")
+        with self.assertRaisesRegex(ValueError, "forbids chaining extra turns"):
+            validate_deck(two_et, bracket=3)
+        validate_deck(two_et, bracket=4)
+
+        # Spellbook Oddball (O) 3-card combo -> forbidden in Bracket 2, allowed in Bracket 3.
+        oddball_deck = deck(
+            "Havi, the All-Father",
+            land="Forest",
+            **{"Ezri Dax, Newly Joined": 1, "Hajar, Loyal Bodyguard": 1},
+        )
+        info_o = classify_deck_bracket(oddball_deck)
+        self.assertEqual(info_o["min_bracket"], 3)
+        self.assertEqual(info_o["spellbook_tag"], "O")
+        with self.assertRaisesRegex(ValueError, "Oddball combos"):
+            validate_deck(oddball_deck, bracket=2)
+        validate_deck(oddball_deck, bracket=3)
 
     def test_extra_banned_format_defaults_and_rules_id(self):
         sol_deck = deck(WHITE, land="Plains", **{"Sol Ring": 1})
