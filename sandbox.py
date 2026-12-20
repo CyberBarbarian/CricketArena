@@ -38,10 +38,13 @@ async def isolated(bot_dir: Path, *, keep_stderr: bool = False):
     except OSError as exc:
         raise RuntimeError("Linux sandbox unavailable") from exc
     try:
-        async with asyncio.timeout(20):
-            if await proc.stdout.readline() != b"arena-ready-v1\n":
-                detail = (await proc.stderr.read(2048)).decode(errors="replace")
-                raise RuntimeError(f"Linux sandbox startup failed: {detail}")
+        try:
+            async with asyncio.timeout(20):
+                if await proc.stdout.readline() != b"arena-ready-v1\n":
+                    detail = (await proc.stderr.read(2048)).decode(errors="replace")
+                    raise RuntimeError(f"Linux sandbox startup failed: {detail}")
+        except TimeoutError as exc:
+            raise RuntimeError("Linux sandbox startup failed: timed out waiting for readiness") from exc
         yield proc
     finally:
         # Discard pending input and signal the supervisor even for a stalled bot.
