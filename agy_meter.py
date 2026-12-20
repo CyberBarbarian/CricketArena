@@ -85,6 +85,7 @@ class AgyStreamMeter:
     def __init__(self, budget=None):
         self.budget = budget
         self.conversation_id: str | None = None
+        self.conversation_ids: list[str] = []
         self._recorded_steps: set[tuple[str, int]] = set()
         self._step_events_seen = False
         self._result_seq = 0
@@ -145,6 +146,8 @@ class AgyStreamMeter:
         )
         if cid:
             self.conversation_id = cid
+            if cid not in self.conversation_ids:
+                self.conversation_ids.append(cid)
 
         if event == "step_update" and su is not None:
             step_type = su.get("step_type")

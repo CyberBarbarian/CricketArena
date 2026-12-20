@@ -744,3 +744,62 @@ if turn == 1:
             compacted_stale = compact_review_rounds(home, [stale_round])
             self.assertNotIn("timelines", compacted_stale[0])
             self.assertNotIn("analytics_summary", compacted_stale[0])
+
+    def test_thinking_capture_flags_settings_and_transcript_archival(self):
+        from harness import _archive_seat_transcripts
+
+        exe = sys.executable
+        # Claude defaults to stream-json + verbose before -p, and writes showThinkingSummaries setting.
+        _, claude_flags = command({"client": "claude", "executable": exe})
+        self.assertIn("--output-format", claude_flags)
+        self.assertIn("stream-json", claude_flags)
+        self.assertIn("--verbose", claude_flags)
+        self.assertEqual(claude_flags[-2:], ["-p", TASK])
+        _, claude_plain = command({"client": "claude", "executable": exe, "stream_json": False})
+        self.assertNotIn("--output-format", claude_plain)
+
+        # Codex supports optional reasoning effort, reasoning summary, and --json flags.
+        _, codex_flags = command({
+            "client": "codex",
+            "executable": exe,
+            "model": "gpt-6.3-astra",
+            "codex_reasoning_effort": "high",
+            "codex_reasoning_summary": "detailed",
+            "json": True,
+        })
+        self.assertIn('model_reasoning_effort="high"', codex_flags)
+        self.assertIn('model_reasoning_summary="detailed"', codex_flags)
+        self.assertIn("--json", codex_flags)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "season"
+            rt = root / "rt"
+            (rt / "tmp").mkdir(parents=True)
+            env = build_client_env(rt / "tmp", rt, spec={"client": "claude"})
+            settings_path = Path(env["CLAUDE_CONFIG_DIR"]) / "settings.json"
+            self.assertTrue(settings_path.is_file())
+            self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8")), {"showThinkingSummaries": True})
+
+            # Populate a fake Claude project session JSONL and archive it.
+            proj_dir = Path(env["CLAUDE_CONFIG_DIR"]) / "projects" / "ws-test"
+            proj_dir.mkdir(parents=True)
+            (proj_dir / "sess-1.jsonl").write_text('{"type":"assistant","thinking":"hello"}\n', encoding="utf-8")
+            copied_cc = _archive_seat_transcripts(home, 1, "claude-code", rt, {"client": "claude"})
+            self.assertEqual(len(copied_cc), 1)
+            self.assertTrue(copied_cc[0].is_file())
+            self.assertIn('"hello"', copied_cc[0].read_text(encoding="utf-8"))
+
+            # Populate a fake agy brain transcript_full.jsonl and archive it.
+            brain_root = root / "agy-brain"
+            logs_dir = brain_root / "conv-abc-123" / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            (logs_dir / "transcript_full.jsonl").write_text('{"thinking":"deep thought"}\n', encoding="utf-8")
+            (logs_dir / "transcript.jsonl").write_text('{"thinking":"compact"}\n', encoding="utf-8")
+            copied_agy = _archive_seat_transcripts(
+                home, 1, "gemini", rt, {"client": "agy"}, ("conv-abc-123", "../escape"),
+                agy_brain_root=brain_root,
+            )
+            self.assertEqual(len(copied_agy), 2)
+            names = {p.name for p in copied_agy}
+            self.assertEqual(names, {"agy-conv-abc-123-transcript_full.jsonl", "agy-conv-abc-123-transcript.jsonl"})

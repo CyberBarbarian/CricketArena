@@ -711,6 +711,13 @@ def build_client_env(seat_tmp: Path, seat_runtime: Path, spec: dict | None = Non
                 del env[k]
             claude_config = seat_runtime / "claude-config"
             _mkdir_private(claude_config, parents=True, exist_ok=True)
+            if spec.get("show_thinking_summaries", True):
+                settings_file = claude_config / "settings.json"
+                if not settings_file.exists():
+                    settings_file.write_text(
+                        json.dumps({"showThinkingSummaries": True}, separators=(",", ":")),
+                        encoding="utf-8",
+                    )
             env["CLAUDE_CONFIG_DIR"] = str(claude_config)
     return env
 
@@ -738,6 +745,17 @@ def command(spec):
         "-c",
         'web_search="live"',
         *(["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []),
+        *(
+            ["-c", f"model_reasoning_effort={json.dumps(str(spec['codex_reasoning_effort']))}"]
+            if spec.get("codex_reasoning_effort")
+            else []
+        ),
+        *(
+            ["-c", f"model_reasoning_summary={json.dumps(str(spec['codex_reasoning_summary']))}"]
+            if spec.get("codex_reasoning_summary")
+            else []
+        ),
+        *(["--json"] if spec.get("json") else []),
     ]
     claude_flags = [
         "--permission-mode",
@@ -746,6 +764,7 @@ def command(spec):
         "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch",
         *(["--no-session-persistence"] if spec.get("session_persistence") is False else []),
         "--safe-mode",
+        *(["--output-format", "stream-json", "--verbose"] if spec.get("stream_json", True) else []),
         "-p",
     ]
     commands = {
@@ -1821,6 +1840,80 @@ def _continuation_argv(
     return [*base_argv[:-1], prompt]
 
 
+_MAX_TRANSCRIPT_FILE_BYTES = 64 * 2**20
+_MAX_TRANSCRIPT_FILES = 32
+
+
+def _archive_seat_transcripts(
+    home: Path,
+    number: int,
+    player: str,
+    seat_runtime: Path,
+    spec: dict,
+    agy_conversation_ids: tuple[str, ...] = (),
+    *,
+    agy_brain_root: Path | None = None,
+) -> list[Path]:
+    """Best-effort archive of per-seat model thinking/session transcripts into
+    `round-<n>/transcripts/<player>/` before ephemeral runtime cleanup.
+    """
+    client = spec.get("client")
+    dest_dir = Path(home) / f"round-{number}" / "transcripts" / player
+    copied: list[Path] = []
+
+    def _safe_copy(src: Path, dst_name: str, allowed_root: Path):
+        if len(copied) >= _MAX_TRANSCRIPT_FILES:
+            return
+        if _is_link(src) or not src.is_file():
+            return
+        try:
+            if not src.resolve().is_relative_to(allowed_root.resolve()):
+                return
+            if src.stat().st_size > _MAX_TRANSCRIPT_FILE_BYTES:
+                return
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dst = dest_dir / dst_name
+            shutil.copyfile(src, dst)
+            copied.append(dst)
+        except OSError:
+            return
+
+    if client == "claude":
+        proj_root = Path(seat_runtime) / "claude-config" / "projects"
+        if proj_root.is_dir() and not _is_link(proj_root):
+            idx = 0
+            for root, dirs, files in os.walk(proj_root, followlinks=False):
+                rp = Path(root)
+                dirs[:] = [d for d in sorted(dirs) if not _is_link(rp / d)]
+                for fname in sorted(files):
+                    if not fname.endswith(".jsonl"):
+                        continue
+                    idx += 1
+                    _safe_copy(rp / fname, f"claude-{idx:02d}-{fname}", proj_root)
+    elif client == "agy" and agy_conversation_ids:
+        brain_root = (
+            Path(agy_brain_root)
+            if agy_brain_root is not None
+            else Path.home() / ".gemini" / "antigravity-cli" / "brain"
+        )
+        if brain_root.is_dir() and not _is_link(brain_root):
+            for conv_id in agy_conversation_ids:
+                if (
+                    not isinstance(conv_id, str)
+                    or not conv_id
+                    or "/" in conv_id
+                    or "\\" in conv_id
+                    or ".." in conv_id
+                ):
+                    continue
+                logs_dir = brain_root / conv_id / ".system_generated" / "logs"
+                if not logs_dir.is_dir() or _is_link(logs_dir):
+                    continue
+                for fname in ("transcript_full.jsonl", "transcript.jsonl"):
+                    _safe_copy(logs_dir / fname, f"agy-{conv_id}-{fname}", brain_root)
+    return copied
+
+
 async def develop(home, window, player, argv, *, spec=None, seats_count=None, practice_fn=None):
     home = Path(home)
     number, deadline = window["round"], window["deadline_unix"]
@@ -1842,6 +1935,7 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
     answer = {}
     start = time.time()
     meter = latency = None
+    agy_observer = None
     summary = {}
     audit = home / f"round-{number}" / f"{player}.latency.json"
     audit_failures = 0
@@ -1961,7 +2055,6 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
                 (persistent / f"receipt-{number}.json").write_bytes(encoded)
             return ans
 
-        agy_observer = None
         if spec and spec.get("client") == "agy":
             from agy_meter import AgyStreamMeter, prepare_agy_argv, write_agy_settings
             agy_settings_path = None
@@ -1992,7 +2085,7 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
         env = build_client_env(seat_tmp, seat_runtime, spec=spec)
         if latency and spec["client"] == "codex":
             argv = await meter.start(argv, env)
-        log_limit = 8 * 2**20
+        log_limit = int(spec.get("log_limit_bytes", 64 * 2**20)) if spec else 64 * 2**20
         count = 0
         restarts = 0
         stream_restarts = 0
@@ -2267,6 +2360,16 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
             await meter.close()
         if broker is not None:
             await asyncio.to_thread(broker.close)
+        if spec:
+            await asyncio.to_thread(
+                _archive_seat_transcripts,
+                home,
+                number,
+                player,
+                seat_runtime,
+                spec,
+                tuple(agy_observer.conversation_ids) if agy_observer is not None else (),
+            )
         await asyncio.to_thread(_rmtree_retry, stage_dir)
         await asyncio.to_thread(_rmtree_retry, seat_runtime)
         if stage_meta is not None:
