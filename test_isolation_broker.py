@@ -1376,14 +1376,28 @@ Path({str(out_log)!r}).write_text(json.dumps({{
                 self.assertEqual(seats[0][0], seats[1][1])
                 self.assertEqual(seats[0][1], seats[1][0])
 
-            # Round 2 workspaces received review.json with non-empty public timelines AND frozen/round-1 snapshots.
+            # Dashboard portal data still preserves non-empty public timelines for all games.
+            for rnd in info["rounds"]:
+                self.assertIn("timelines", rnd)
+                self.assertEqual(set(rnd["timelines"].keys()), {g["id"] for g in rnd["games"]})
+                self.assertTrue(all(len(frames) > 0 for frames in rnd["timelines"].values()))
+
+            # Round 2 workspaces received compact review.json (timelines stripped, public results + analytics_summary kept)
+            # AND frozen/round-1 snapshots.
             for p in info["players"]:
                 work = home / "work" / p
                 review = read(work / "review.json")
                 self.assertEqual(len(review), 1)
-                self.assertIn("timelines", review[0])
-                self.assertEqual(set(review[0]["timelines"].keys()), {"r1-g1", "r1-g2"})
-                self.assertTrue(all(len(frames) > 0 for frames in review[0]["timelines"].values()))
+                self.assertNotIn("timelines", review[0])
+                self.assertEqual(set(review[0]["results"].keys()), {"r1-g1", "r1-g2"})
+                self.assertEqual(set(review[0]["decks"].keys()), set(info["players"]))
+                self.assertEqual(review[0]["wins"], info["rounds"][0]["wins"])
+                self.assertIn("analytics_summary", review[0])
+                summary = review[0]["analytics_summary"]
+                self.assertEqual(summary["wins"], info["rounds"][0]["wins"])
+                self.assertEqual(set(summary["mean_placement"].keys()), set(info["players"]))
+                self.assertEqual(set(summary["forfeits_count"].keys()), set(info["players"]))
+                self.assertTrue(isinstance(summary["win_reasons"], dict) and bool(summary["win_reasons"]))
                 self.assertTrue((work / "frozen/round-1/deck.json").is_file())
                 self.assertTrue((work / "frozen/round-1/bot/main.py").is_file())
                 self.assertEqual(read(work / "frozen/round-1/deck.json"), info["rounds"][0]["decks"][p])

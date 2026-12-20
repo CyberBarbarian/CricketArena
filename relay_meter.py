@@ -82,7 +82,9 @@ def _usage_dict(usage):
             output_tokens=_num(usage.get("completion_tokens")),
             reasoning_tokens=_max_num(
                 c_details.get("reasoning_tokens") if isinstance(c_details, dict) else None,
+                c_details.get("thinking_tokens") if isinstance(c_details, dict) else None,
                 usage.get("reasoning_tokens"),
+                usage.get("thinking_tokens"),
             ),
         )
         return res if any(v is not None for v in res.values()) else None
@@ -108,7 +110,9 @@ def _usage_dict(usage):
         output_tokens=_num(usage.get("output_tokens")),
         reasoning_tokens=_max_num(
             out_details.get("reasoning_tokens") if isinstance(out_details, dict) else None,
+            out_details.get("thinking_tokens") if isinstance(out_details, dict) else None,
             usage.get("reasoning_tokens"),
+            usage.get("thinking_tokens"),
         ),
     )
     return res if any(v is not None for v in res.values()) else None

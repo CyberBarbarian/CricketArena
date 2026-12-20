@@ -881,6 +881,78 @@ def _extract_frozen_snapshots(home: Path, player: str, number: int, folder: Path
             }))
 
 
+def season_fingerprint(home: Path) -> str:
+    """Opaque deterministic tag tying an ephemeral workspace to its season without leaking paths."""
+    norm = os.path.normcase(str(Path(home).resolve()))
+    return hashlib.sha256(f"ca-season:{norm}".encode("utf-8")).hexdigest()[:24]
+
+
+def _compact_analytics_summary(home: Path, round_item: dict) -> dict | None:
+    round_num = round_item.get("round")
+    if type(round_num) is not int:
+        return None
+    analytics_path = home / f"round-{round_num}" / "analytics.json"
+    if not analytics_path.is_file() or _is_link(analytics_path):
+        return None
+    try:
+        analytics = read(analytics_path)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(analytics, dict):
+        return None
+    plan_id = round_item.get("plan_id")
+    if plan_id and analytics.get("plan_id") and analytics.get("plan_id") != plan_id:
+        return None
+    players_map = analytics.get("players") if isinstance(analytics.get("players"), dict) else {}
+    raw_wins = analytics.get("wins")
+    if isinstance(raw_wins, dict):
+        wins = dict(raw_wins)
+    else:
+        wins = {
+            p: ps.get("wins")
+            for p, ps in players_map.items()
+            if isinstance(ps, dict) and "wins" in ps
+        }
+    mean_placement = {
+        p: ps.get("mean_placement")
+        for p, ps in players_map.items()
+        if isinstance(ps, dict)
+    }
+    forfeits_count = {
+        p: ps.get("forfeits_count", 0)
+        for p, ps in players_map.items()
+        if isinstance(ps, dict)
+    }
+    raw_reasons = analytics.get("win_reasons")
+    win_reasons = dict(raw_reasons) if isinstance(raw_reasons, dict) else {}
+    return {
+        "wins": wins,
+        "mean_placement": mean_placement,
+        "forfeits_count": forfeits_count,
+        "win_reasons": win_reasons,
+    }
+
+
+def compact_review_rounds(home: Path, previous) -> list:
+    """Strip heavy frontend `timelines` frame arrays from contestant review.json while
+    keeping contestant-useful fields and attaching compact per-round analytics_summary."""
+    home = Path(home)
+    if not isinstance(previous, list):
+        return previous
+    compacted = []
+    for item in previous:
+        if not isinstance(item, dict):
+            compacted.append(item)
+            continue
+        slim = {k: v for k, v in item.items() if k != "timelines"}
+        if "analytics_summary" not in slim:
+            summary = _compact_analytics_summary(home, slim)
+            if summary is not None:
+                slim["analytics_summary"] = summary
+        compacted.append(slim)
+    return compacted
+
+
 def _render_task_md(
     player: str,
     number: int,
@@ -903,7 +975,7 @@ def _render_task_md(
     if number > 1:
         prior_section = f"""
 ## Multi-Round Review & Frozen Recovery
-- `review.json` contains prior round public results, decklists, public game logs, and sampled board `timelines`.
+- `review.json` contains prior round public results, decklists, public game logs, and per-round `analytics_summary` (when available).
 - `frozen/round-{number - 1}/deck.json` and `frozen/round-{number - 1}/bot/` contain your exact frozen submission from round {number - 1}. You can inspect, diff, or restore from it at any time.
 - You can create local sparring subdirectories inside this workspace (e.g. `sparring/opp1/deck.json` and `sparring/opp1/bot/`) modeled after public `review.json` opponent decks and test counterplay via `python arena_cli.py practice --seed 42 --seat 0 --opponents sparring/opp1`.
 """
@@ -988,7 +1060,7 @@ def prepare(home, player, number, previous, *, seats_count=None):
             (folder / "bot").mkdir(exist_ok=True)
             shutil.copyfile(ROOT / "starter/bot/sdk.py", folder / "bot/sdk.py")
 
-    (folder / "review.json").write_bytes(encode(previous))
+    (folder / "review.json").write_bytes(encode(compact_review_rounds(home, previous)))
     _extract_frozen_snapshots(home, player, number, folder)
     (folder / "TASK.md").write_text(
         _render_task_md(player, number, seats, bracket=bracket, extra_banned=extra_banned),
@@ -1761,6 +1833,8 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
     seat_runtime = _make_ephemeral_dir("ca-rt")
     seat_tmp = seat_runtime / "tmp"
     _mkdir_private(seat_tmp, parents=True, exist_ok=True)
+    season_tag = season_fingerprint(home)
+    stage_meta: Path | None = None
 
     broker = None
     proc = None
@@ -1829,10 +1903,20 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
             "seats_count": seats,
             "minutes": window.get("minutes"),
             "deadline_unix": deadline,
+            "season_tag": season_tag,
             "broker_url": broker.url,
             "broker_token": broker.token,
         }
         (stage_dir / "window.json").write_bytes(encode(window_payload))
+        stage_meta = home / f"round-{number}" / f"{player}.stage.json"
+        stage_meta.write_bytes(encode({
+            "player": player,
+            "round": number,
+            "season_tag": season_tag,
+            "stage_dir": stage_dir.name,
+            "runtime_dir": seat_runtime.name,
+            "started_unix": start,
+        }))
 
         try:
             before = await asyncio.to_thread(package, stage_dir)
@@ -2185,6 +2269,8 @@ async def develop(home, window, player, argv, *, spec=None, seats_count=None, pr
             await asyncio.to_thread(broker.close)
         await asyncio.to_thread(_rmtree_retry, stage_dir)
         await asyncio.to_thread(_rmtree_retry, seat_runtime)
+        if stage_meta is not None:
+            stage_meta.unlink(missing_ok=True)
 
     return {"returncode": proc.returncode if proc is not None else -1,
             **({"latency": summary} if latency else {}),

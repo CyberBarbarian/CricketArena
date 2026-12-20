@@ -8,13 +8,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from arena import read
+from arena import encode, read
 from harness import (
     TASK,
     _continuation_argv,
     _parse_dsh_session_id_line,
     build_client_env,
     command,
+    compact_review_rounds,
     develop,
     prepare,
 )
@@ -649,3 +650,97 @@ if turn == 1:
             self.assertEqual(relay_rows[0]["url"], relay_rows[1]["url"])
             self.assertEqual([r["status"] for r in relay_rows], [200, 200])
             self.assertGreaterEqual(res_relay["latency"]["attempts"], 2)
+
+    def test_prepare_writes_compact_review_without_timelines_and_attaches_analytics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            players = cli(home, "init")["players"]
+            p = players[0]
+            plan_id = "plan-hash-r1"
+            (home / "round-1").mkdir(parents=True)
+            (home / "round-1" / "analytics.json").write_bytes(encode({
+                "round": 1,
+                "plan_id": plan_id,
+                "wins": {players[0]: 3, players[1]: 1, players[2]: 0, players[3]: 0},
+                "draws": 0,
+                "win_reasons": {"life_zero": 3, "commander_damage": 1},
+                "players": {
+                    players[0]: {
+                        "wins": 3,
+                        "mean_placement": 1.25,
+                        "forfeits_count": 0,
+                        "bot_stats": {"total_bytes": 99999},
+                        "development": {"tokens": 1234567, "elapsed": 1800.0},
+                        "decision_ms": {"count": 50, "mean": 12.3, "max": 80.0},
+                    },
+                    players[1]: {
+                        "wins": 1,
+                        "mean_placement": 2.25,
+                        "forfeits_count": 0,
+                        "development": {"tokens": 999999},
+                    },
+                    players[2]: {"wins": 0, "mean_placement": 3.0, "forfeits_count": 1},
+                    players[3]: {"wins": 0, "mean_placement": 3.5, "forfeits_count": 0},
+                },
+            }))
+
+            heavy_frames = [
+                {"step": i, "turn": i // 5 + 1, "life": [40, 40, 40, 40], "board": [["Card " + "x" * 120] * 10] * 4}
+                for i in range(400)
+            ]
+            raw_round = {
+                "round": 1,
+                "state": "review",
+                "plan_id": plan_id,
+                "wins": {players[0]: 3, players[1]: 1, players[2]: 0, players[3]: 0},
+                "draws": 0,
+                "entries": {pl: f"sha-{pl}" for pl in players},
+                "decks": {pl: {"commanders": ["Sol Ring"], "main": {"Forest": 99}} for pl in players},
+                "games": [{"id": "r1-g1", "seats": players, "seed": 42}],
+                "results": {"r1-g1": {"winner": players[0], "public_log": ["T1 start", "T10 win"]}},
+                "timelines": {"r1-g1": heavy_frames},
+            }
+            raw_size = len(encode([raw_round]))
+            self.assertGreater(raw_size, 1_500_000)
+
+            folder = prepare(home, p, 2, [raw_round])
+            # Caller's dict must not be mutated (portal/dashboard keeps timelines intact).
+            self.assertIn("timelines", raw_round)
+
+            review_bytes = (folder / "review.json").read_bytes()
+            self.assertLess(len(review_bytes), 10_000)
+            review = read(folder / "review.json")
+            self.assertEqual(len(review), 1)
+            r0 = review[0]
+            self.assertNotIn("timelines", r0)
+            self.assertEqual(r0["round"], 1)
+            self.assertEqual(r0["state"], "review")
+            self.assertEqual(r0["wins"], raw_round["wins"])
+            self.assertEqual(r0["draws"], 0)
+            self.assertEqual(r0["decks"], raw_round["decks"])
+            self.assertEqual(r0["results"], raw_round["results"])
+            self.assertEqual(r0["games"], raw_round["games"])
+            self.assertEqual(r0["entries"], raw_round["entries"])
+            self.assertEqual(r0["analytics_summary"], {
+                "wins": {players[0]: 3, players[1]: 1, players[2]: 0, players[3]: 0},
+                "mean_placement": {players[0]: 1.25, players[1]: 2.25, players[2]: 3.0, players[3]: 3.5},
+                "forfeits_count": {players[0]: 0, players[1]: 0, players[2]: 1, players[3]: 0},
+                "win_reasons": {"life_zero": 3, "commander_damage": 1},
+            })
+            # Private telemetry from analytics.json must never leak into contestant review.json.
+            review_text = review_bytes.decode("utf-8")
+            self.assertNotIn("bot_stats", review_text)
+            self.assertNotIn("development", review_text)
+            self.assertNotIn("decision_ms", review_text)
+            self.assertNotIn("1234567", review_text)
+
+            # TASK.md for Round 2+ reflects compact review.json (no stale timelines promise).
+            task_md = (folder / "TASK.md").read_text(encoding="utf-8")
+            self.assertIn("analytics_summary", task_md)
+            self.assertNotIn("`timelines`", task_md)
+
+            # Mismatched plan_id in analytics.json must not attach stale analytics_summary.
+            stale_round = dict(raw_round, plan_id="different-plan-id")
+            compacted_stale = compact_review_rounds(home, [stale_round])
+            self.assertNotIn("timelines", compacted_stale[0])
+            self.assertNotIn("analytics_summary", compacted_stale[0])

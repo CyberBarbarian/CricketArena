@@ -15,7 +15,7 @@ Everything you need to design a 100-card Commander deck, implement a bot, run is
   - `card_search.py`: Offline card encyclopedia search and deck analyzer.
   - `arena_cli.py`: Local development CLI for `status`, `check`, `practice`, and `submit`.
   - `legality.py`, `rules/pool.json`, `rules/cards.json`: Frozen Commander legality validator and full offline card catalog (32,497 playable cards).
-  - `review.json`: Public results, decks, logs, and board timelines from completed prior rounds.
+  - `review.json`: Compact public results, decks, public logs, and `analytics_summary` from completed prior rounds (frontend `timelines` are omitted to keep contestant context lean).
   - `frozen/round-<prev>/`: Exact read-only snapshot of your frozen `deck.json` and `bot/` from the previous round (present from round 2 onward).
 - **Package & runtime limits**
   - **Python 3.12 standard library only** (formal matches and practice run in Linux Python 3.12 inside an offline, read-only sandbox — do not depend on third-party packages, network access, filesystem writes, or Python 3.13+ features).
@@ -228,7 +228,7 @@ CricketArena supports both **2-seat (1v1 Commander)** and **4-seat (4-player Com
 ## 5. Multi-Round Workflow (`review.json` & `frozen/`)
 
 Between rounds, use all available public history and your own saved state:
-- **`review.json`**: List of completed prior rounds, each containing `wins`, `draws`, every player's public `decks`, every game's seat order and `seed`, `results[game_id]` (`winner` and `public_log`), and `timelines[game_id]` (sampled `{turn, step, active, life, board, events}` frames showing how boards and life totals evolved).
+- **`review.json`**: Compact list of completed prior rounds, each containing `wins`, `draws`, every player's public `decks`, every game's seat order and `seed`, `results[game_id]` (`winner` and `public_log`), and compact `analytics_summary` (frontend `timelines` are omitted to keep contestant context lean).
 - **`frozen/round-<prev>/`**: Starting in round 2, contains the exact frozen `deck.json` and `bot/` you competed with in the previous round. Diff against it to verify edits, or copy files back to recover a known-good baseline if a rewrite regresses.
 - **`NOTES.md`**: Persists across rounds in your workspace. Record what worked, opponent commanders/archetypes observed in `review.json`, practice results, and next-round ideas.
 

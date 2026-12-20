@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, call
 from urllib.parse import urlsplit
 
-from relay_meter import RelayMeter, _Output
+from relay_meter import RelayMeter, _Output, _usage_dict
 from latency import LatencyBudget
 from test_gemini_trace import NODE, ROOT
 
@@ -269,6 +269,108 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
             usage_events=2,
         ))
         self.assertNotIn(secret_text, json.dumps(rep))
+
+    async def test_anthropic_thinking_tokens_streaming_and_non_streaming(self):
+        import time
+        budget = self.meter.budget = LatencyBudget(time.time(), time.time() + 900)
+        secret_thought = "ANTHROPIC_THINKING_CANARY_8899"
+
+        # 1. Anthropic SSE carrying `output_tokens_details.thinking_tokens` across cumulative deltas.
+        reader, _ = await self.open("/v1/messages", b'{"model":"claude-opus"}')
+        _, _, writer = await asyncio.wait_for(self.requests.get(), 2)
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+            b'event: message_start\n'
+            b'data: {"type":"message_start","message":{"usage":{"input_tokens":40,'
+            b'"cache_creation_input_tokens":60,"cache_read_input_tokens":300,"output_tokens":1}}}\n\n'
+        )
+        await writer.drain()
+        writer.write(
+            b'event: content_block_delta\n'
+            + f'data: {{"type":"content_block_delta","delta":{{"type":"thinking_delta","thinking":"{secret_thought}"}}}}\n\n'.encode()
+        )
+        await writer.drain()
+        writer.write(
+            b'event: message_delta\n'
+            b'data: {"type":"message_delta","delta":{},"usage":{"output_tokens":50,'
+            b'"output_tokens_details":{"thinking_tokens":42}}}\n\n'
+            b'event: message_delta\n'
+            b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":135,'
+            b'"output_tokens_details":{"thinking_tokens":95}}}\n\n'
+            b'event: message_stop\n'
+            b'data: {"type":"message_stop"}\n\n'
+        )
+        await writer.drain()
+        writer.close()
+        await asyncio.wait_for(reader.read(), 2)
+
+        # 2. Anthropic non-streaming JSON carrying `output_tokens_details.thinking_tokens`.
+        non_stream_details = json.dumps({
+            "type": "message",
+            "content": [
+                {"type": "thinking", "thinking": secret_thought},
+                {"type": "text", "text": "final answer"},
+            ],
+            "usage": {
+                "input_tokens": 25,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 175,
+                "output_tokens": 80,
+                "output_tokens_details": {"thinking_tokens": 55},
+            },
+        }).encode()
+        await self.reply("/v1/messages", b'{"n":2}', 200, non_stream_details)
+
+        # 3. Anthropic non-streaming JSON carrying top-level `usage.thinking_tokens`.
+        non_stream_top = json.dumps({
+            "type": "message",
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 30,
+                "thinking_tokens": 18,
+            },
+        }).encode()
+        await self.reply("/v1/messages", b'{"n":3}', 200, non_stream_top)
+
+        rep = budget.report()
+        self.assertEqual(rep["events"][0]["usage"], dict(
+            input_tokens=400, cached_tokens=300, output_tokens=135, reasoning_tokens=95,
+        ))
+        self.assertEqual(rep["events"][1]["usage"], dict(
+            input_tokens=200, cached_tokens=175, output_tokens=80, reasoning_tokens=55,
+        ))
+        self.assertEqual(rep["events"][2]["usage"], dict(
+            input_tokens=100, cached_tokens=0, output_tokens=30, reasoning_tokens=18,
+        ))
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=700,
+            cached_tokens=475,
+            output_tokens=245,
+            reasoning_tokens=168,
+            total_tokens=945,
+            usage_events=3,
+        ))
+        self.assertNotIn(secret_thought, json.dumps(rep))
+
+    def test_usage_dict_thinking_tokens_variants(self):
+        self.assertEqual(
+            _usage_dict({"output_tokens": 60, "output_tokens_details": {"thinking_tokens": 45}}),
+            dict(input_tokens=None, cached_tokens=None, output_tokens=60, reasoning_tokens=45),
+        )
+        self.assertEqual(
+            _usage_dict({"output_tokens": 60, "thinking_tokens": 30}),
+            dict(input_tokens=None, cached_tokens=None, output_tokens=60, reasoning_tokens=30),
+        )
+        self.assertEqual(
+            _usage_dict({
+                "output_tokens": 100,
+                "output_tokens_details": {"reasoning_tokens": 20, "thinking_tokens": 75},
+                "thinking_tokens": 40,
+            }),
+            dict(input_tokens=None, cached_tokens=None, output_tokens=100, reasoning_tokens=75),
+        )
+        self.assertIsNone(_usage_dict({"output_tokens_details": {"thinking_tokens": True}}))
 
     async def test_gemini_cumulative_sse_no_double_count_and_non_streaming(self):
         import time
