@@ -462,7 +462,7 @@ async def play(stage, out, *, competition=False, diagnostic_seat=None):
     with (out / "trace.jsonl").open("xb") as trace, tempfile.TemporaryDirectory() as temp:
         record(trace, info)
         try:
-            async with AsyncExitStack() as stack, asyncio.timeout(180):
+            async with AsyncExitStack() as stack, asyncio.timeout(600):
                 decks = Path(temp) / "decks.json"
                 decks.write_bytes(encode(info["decks"]))
                 engine = await stack.enter_async_context(process(ENGINE, "serve", decks, str(game["seed"])))
@@ -489,7 +489,10 @@ async def play(stage, out, *, competition=False, diagnostic_seat=None):
                         if state["winners"] is not None:
                             record(trace, {**frame(state), "winners": state["winners"]})
                             break
-                        check(step < MAX_STEPS, "step limit reached")
+                        if step >= MAX_STEPS:
+                            record(trace, {**frame(state), "winners": [], "draw_reason": "stepLimit"})
+                            state = {**state, "winners": []}
+                            break
                         seat = state["actor"]
                         action = None
                         action, following, fault, detail, elapsed_ms = await decide(
@@ -584,7 +587,7 @@ async def replay(trace, expected_info=None, *, timeline=None, binary=ENGINE, on_
         game = info["game"]
         n_seats = len(game["seats"])
         check(n_seats in (2, 4) and len(info["decks"]) == n_seats, "expected two or four seats")
-        async with process(binary, "serve", decks, str(game["seed"])) as engine, asyncio.timeout(180):
+        async with process(binary, "serve", decks, str(game["seed"])) as engine, asyncio.timeout(600):
             state = await exchange(engine)
             log = []
             known_public = {}
@@ -603,12 +606,18 @@ async def replay(trace, expected_info=None, *, timeline=None, binary=ENGINE, on_
                         public.append("Winner: " + (", ".join(game["seats"][i] for i in state["winners"]) or "Draw"))
                     timeline.append({"turn": state["turn"], "step": step, "active": state["active"],
                                      "life": [s["life"] for s in state["seats"]], "board": board, "events": public})
-                if state["winners"] is not None:
-                    check(row == {**expected, "winners": state["winners"]} and not stream.read(1),
-                          f"terminal mismatch at step {step}")
+                if state["winners"] is not None or (step >= MAX_STEPS and row.get("draw_reason") == "stepLimit"):
+                    if state["winners"] is not None:
+                        check(row == {**expected, "winners": state["winners"]} and not stream.read(1),
+                              f"terminal mismatch at step {step}")
+                        raw_winners = state["winners"]
+                    else:
+                        check(row == {**expected, "winners": [], "draw_reason": "stepLimit"} and not stream.read(1),
+                              f"terminal mismatch at step {step}")
+                        raw_winners = []
                     if on_state is not None:
                         on_state(state)
-                    winners = [game["seats"][i] for i in state["winners"]]
+                    winners = [game["seats"][i] for i in raw_winners]
                     if expected_info is not None:
                         check(len(winners) <= 1, "multiple winners need a scoring rule")
                         winner = winners[0] if winners else None
