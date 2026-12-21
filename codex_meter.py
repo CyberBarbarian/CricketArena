@@ -88,6 +88,8 @@ class CodexMeter:
         self._active = None
         self._last_request = None
         self._logged_usage = set()
+        self._has_log_usage = False
+        self._cumulative_metrics = {}
         self._sequence = 0
         self._retrying = False
         self._started = 0
@@ -161,6 +163,8 @@ class CodexMeter:
                     elif name in ("codex.token_usage", "codex.turn.token_usage"):
                         u, at = self._metric_usage(metric)
                         if u is not None:
+                            if self._has_log_usage:
+                                continue
                             target = self._active or self._last_request
                             if target is not None:
                                 if at is None or at >= self._started:
@@ -169,7 +173,9 @@ class CodexMeter:
                                 self._early_usage = (at, u)
 
     def _metric_usage(self, metric):
+        name = metric.get("name", "")
         container = metric.get("sum") or metric.get("histogram") or metric.get("gauge") or {}
+        is_cumulative = container.get("aggregationTemporality") in (2, "AGGREGATION_TEMPORALITY_CUMULATIVE")
         by_type = {}
         direct = {}
         latest_at = None
@@ -190,6 +196,17 @@ class CodexMeter:
             kind = fields.get("token_type") or fields.get("type") or fields.get("kind")
             if val is not None and kind in _METRIC_TOKEN_KINDS:
                 by_type[kind] = by_type.get(kind, 0) + val
+        if is_cumulative and by_type:
+            delta_by_type = {}
+            for kind, total in by_type.items():
+                key = (name, kind)
+                prev = self._cumulative_metrics.get(key, 0)
+                if total >= prev:
+                    delta_by_type[kind] = total - prev
+                else:
+                    delta_by_type[kind] = total
+                self._cumulative_metrics[key] = total
+            by_type = delta_by_type
         in_tok = by_type.get("input")
         if in_tok is None and "non_cached_input" in by_type:
             in_tok = (by_type["non_cached_input"] + by_type.get("cached_input", 0)
@@ -209,7 +226,7 @@ class CodexMeter:
         return merged, latest_at
 
     def _apply_metric_usage(self, usage, target):
-        if target is not None and target not in self._logged_usage:
+        if not self._has_log_usage and target is not None and target not in self._logged_usage:
             self.budget.usage(target, **usage)
 
     def _end(self, at):
@@ -273,8 +290,10 @@ class CodexMeter:
             u = _log_usage(event)
             if u is not None:
                 target = self._active or self._last_request
-                if target is not None:
+                if target is not None and not (name == "codex.turn.token_usage" and self._has_log_usage):
                     self._logged_usage.add(target)
+                    if name in ("codex.sse_event", "codex.token_usage"):
+                        self._has_log_usage = True
                     self.budget.usage(target, **u)
             if name == "codex.sse_event":
                 kind = event.get("event.kind")

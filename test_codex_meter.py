@@ -196,3 +196,75 @@ class MeterTest(unittest.IsolatedAsyncioTestCase):
             usage_events=2,
         ))
         self.assertNotIn(canary, json.dumps(rep))
+
+    def test_turn_metric_before_final_sse_completed_does_not_inflate_request(self):
+        # Reproduce the exact OTLP race where `codex.turn.token_usage` (cumulative turn total)
+        # arrives before the final request's `response.completed` SSE log record.
+        self.accept(logs(
+            log("user_prompt", 10),
+            ws(12),
+            log("sse_event", 14, **{
+                "event.kind": "response.completed",
+                "input_token_count": 1000,
+                "cached_token_count": 800,
+                "output_token_count": 100,
+                "reasoning_token_count": 20,
+            }),
+            ws(20),
+        ))
+        # Turn-level cumulative metric arrives BEFORE request #2's response.completed log.
+        self.accept(token_metric("codex.turn.token_usage", 22, {
+            "input": 25_000_000,
+            "cached_input": 24_900_000,
+            "output": 37_000,
+            "reasoning_output": 12_000,
+        }))
+        self.accept(logs(
+            log("sse_event", 23, **{
+                "event.kind": "response.completed",
+                "input_token_count": 1200,
+                "cached_token_count": 1000,
+                "output_token_count": 150,
+                "reasoning_token_count": 30,
+            }),
+        ))
+        rep = self.budget.report(30)
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=2200,
+            cached_tokens=1800,
+            output_tokens=250,
+            reasoning_tokens=50,
+            total_tokens=2450,
+            usage_events=2,
+        ))
+
+    def test_cumulative_otlp_metric_takes_delta_in_metric_only_mode(self):
+        self.accept(logs(log("user_prompt", 10), ws(12)))
+        m1 = token_metric("codex.token_usage", 15, {
+            "input": 1000,
+            "cached_input": 700,
+            "output": 80,
+            "reasoning_output": 10,
+        })
+        m1["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["aggregationTemporality"] = 2
+        self.accept(m1)
+
+        self.accept(logs(ws(20)))
+        m2 = token_metric("codex.token_usage", 25, {
+            "input": 2500,
+            "cached_input": 2000,
+            "output": 200,
+            "reasoning_output": 35,
+        })
+        m2["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["aggregationTemporality"] = 2
+        self.accept(m2)
+
+        rep = self.budget.report(30)
+        self.assertEqual(rep["tokens"], dict(
+            input_tokens=2500,
+            cached_tokens=2000,
+            output_tokens=200,
+            reasoning_tokens=35,
+            total_tokens=2700,
+            usage_events=2,
+        ))
