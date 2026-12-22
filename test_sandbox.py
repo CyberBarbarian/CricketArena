@@ -1,4 +1,5 @@
 """Harmless integration checks against an actual installed sandbox."""
+import ast
 import asyncio
 import json
 from pathlib import Path
@@ -6,10 +7,24 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import judge
 from sandbox import isolated
 
 
 class SandboxTests(unittest.IsolatedAsyncioTestCase):
+    def test_runner_limits_cover_match_timeout(self):
+        runner = Path(__file__).parent / "isolation" / "runner.py"
+        tree = ast.parse(runner.read_text(encoding="utf-8"))
+        constants = {
+            node.targets[0].id: ast.literal_eval(node.value)
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        }
+        self.assertGreater(constants["WALL_TIMEOUT_MS"], judge.MATCH_TIMEOUT_SEC * 1000)
+        self.assertGreaterEqual(constants["CPU_LIMIT_SEC"], 120)
+
     async def test_starter(self):
         request = {"protocol": 1, "seat": 0, "view": {},
                    "decision": {"kind": "pickNumber", "min": 0}}

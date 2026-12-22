@@ -25,6 +25,7 @@ _DEBUG_ENGINE = ROOT / "engine/target/debug" / _ENGINE_BIN
 ENGINE = _RELEASE_ENGINE if _RELEASE_ENGINE.exists() else _DEBUG_ENGINE
 ARCANE_CACHE_DIR = ROOT / ".cache" / "arcane"
 MAX_STEPS = 8000
+MATCH_TIMEOUT_SEC = 600
 MAX_BYTES = 64 * 1024 * 1024
 STDERR_LIMIT = 32 * 1024
 RAW_LIMIT = 4 * 1024
@@ -462,7 +463,7 @@ async def play(stage, out, *, competition=False, diagnostic_seat=None):
     with (out / "trace.jsonl").open("xb") as trace, tempfile.TemporaryDirectory() as temp:
         record(trace, info)
         try:
-            async with AsyncExitStack() as stack, asyncio.timeout(600):
+            async with AsyncExitStack() as stack, asyncio.timeout(MATCH_TIMEOUT_SEC):
                 decks = Path(temp) / "decks.json"
                 decks.write_bytes(encode(info["decks"]))
                 engine = await stack.enter_async_context(process(ENGINE, "serve", decks, str(game["seed"])))
@@ -587,7 +588,7 @@ async def replay(trace, expected_info=None, *, timeline=None, binary=ENGINE, on_
         game = info["game"]
         n_seats = len(game["seats"])
         check(n_seats in (2, 4) and len(info["decks"]) == n_seats, "expected two or four seats")
-        async with process(binary, "serve", decks, str(game["seed"])) as engine, asyncio.timeout(600):
+        async with process(binary, "serve", decks, str(game["seed"])) as engine, asyncio.timeout(MATCH_TIMEOUT_SEC):
             state = await exchange(engine)
             log = []
             known_public = {}

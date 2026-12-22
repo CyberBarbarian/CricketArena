@@ -11,6 +11,9 @@ import subprocess
 import sys
 import tempfile
 
+WALL_TIMEOUT_MS = 630_000
+CPU_LIMIT_SEC = 180
+
 
 def supervise(bot, keep_stderr=False):
     # The outer process retains the wall clock and lifetime controls. Killing
@@ -27,7 +30,7 @@ def supervise(bot, keep_stderr=False):
                 pidfd = os.pidfd_open(child.pid)
                 try:
                     poll.register(pidfd, select.POLLIN)
-                    poll.poll(180_000)
+                    poll.poll(WALL_TIMEOUT_MS)
                 finally:
                     os.close(pidfd)
             finally:
@@ -77,7 +80,7 @@ def seal():
     header = (c.c_uint32 * 2)(0x20080522, 0)
     if libc.capset(header, (c.c_uint32 * 6)()) or libc.prctl(38, 1, 0, 0, 0):
         raise RuntimeError("capability drop or no_new_privs failed")
-    for kind, value in [(resource.RLIMIT_CPU, 30), (resource.RLIMIT_AS, 256 << 20),
+    for kind, value in [(resource.RLIMIT_CPU, CPU_LIMIT_SEC), (resource.RLIMIT_AS, 256 << 20),
                         (resource.RLIMIT_NOFILE, 32), (resource.RLIMIT_NPROC, 1),
                         (resource.RLIMIT_FSIZE, 0), (resource.RLIMIT_CORE, 0)]:
         resource.setrlimit(kind, (value, value))
