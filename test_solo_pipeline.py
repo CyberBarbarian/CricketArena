@@ -728,6 +728,73 @@ class FramesAndRenderHelperTests(unittest.TestCase):
         self.assertIn("alpha(1)获胜", joined)
         self.assertEqual(total, 25 + 60)
 
+    def test_solo_frames_pass_window_empty_attackers_and_recovery(self):
+        trace = [
+            {"turn": 1, "kind": "priority", "events": [{"type": "attackersDeclared", "attackers": []}]},
+            {"turn": 1, "kind": "priority", "events": []},
+            {"turn": 2, "kind": "pickTargets", "events": [{"type": "spellCast", "card": 10}]},
+            {"turn": 2, "kind": "priority", "events": [{"type": "triggerPut", "source": 11}, {"type": "spellCast", "card": 12}]},
+            {"turn": 2, "kind": "priority", "events": []},
+            {"turn": 2, "kind": "priority", "events": [{"type": "resolved"}]},
+            {"turn": 2, "kind": "priority", "events": [{"type": "attackersDeclared", "attackers": [[1, {"player": 0}]]}]},
+            {"turn": 2, "kind": "priority", "events": []},
+            {"turn": 2, "kind": "priority", "events": []},
+            {"turn": 2, "kind": "gameOver", "events": [{"type": "gameOver", "winners": [0]}]},
+        ]
+        self.assertEqual(sf.pass_window(trace, 2), [2, 3, 4])
+        self.assertEqual(sf.pass_window(trace, 6), [6, 7, 8])
+        self.assertEqual(sf.pass_window(trace, 9), [9])
+
+        # Empty attackersDeclared requires no combat frame; spellCast satisfied after triggerPut/pass at i+2.
+        frames = {
+            0: {"turnNumber": 1, "stack": [], "combat": None},
+            4: {"turnNumber": 2, "stack": [{"name": "Lightning Bolt"}], "combat": None},
+            8: {"turnNumber": 2, "stack": [], "combat": {"attackers": [{"id": 1}]}},
+        }
+        sf.verify_event_frames(trace, frames)
+
+        # Missing active attackersDeclared or spellCast across the whole pending window still fails.
+        with self.assertRaisesRegex(ValueError, "missed spellCast at 2"):
+            sf.verify_event_frames(trace, {0: frames[0], 8: frames[8]})
+        with self.assertRaisesRegex(ValueError, "missed attackersDeclared at 6"):
+            sf.verify_event_frames(trace, {0: frames[0], 4: frames[4]})
+
+        # recover_frame falls back across contiguous pending/pass rows when AI diverges at i+1.
+        calls = []
+
+        def fake_resume(request, entries, n, **kwargs):
+            calls.append(n)
+            if n == 7:  # i=6 -> n=7 diverges
+                return None, -1
+            if n == 8:  # k=7 -> n=8 advances 1 matching AI pass to idx=8
+                return {
+                    "turnNumber": 2,
+                    "stack": [],
+                    "combat": {"attackers": [{"id": 1}]},
+                    "players": [{"id": 0, "life": 40}, {"id": 1, "life": 40}],
+                }, 8
+            raise AssertionError(f"unexpected n={n}")
+
+        _, lives = sf.select_frame_points(trace, seat_count=2)
+        idx, state = sf.recover_frame(
+            6,
+            len(trace) - 1,
+            final=None,
+            request={},
+            entries=[{}] * len(trace),
+            trace=trace,
+            lives=lives,
+            seat_count=2,
+            engine=None,
+            data_dir=None,
+            cache_dir=None,
+            points={0, 2, 3, 5, 6, 9},
+            resume_fn=fake_resume,
+        )
+        self.assertEqual(calls, [7, 8])
+        self.assertEqual(idx, 8)
+        self.assertEqual(state["combat"], {"attackers": [{"id": 1}]})
+
 
 if __name__ == "__main__":
     unittest.main()

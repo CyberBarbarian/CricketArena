@@ -181,6 +181,89 @@ def resume(request, entries, n, *, seat_count=4, engine=None, data_dir=None, cac
     return state, rows if n == len(entries) else len(journal) - 1
 
 
+WINDOW_CLOSING_EVENTS = frozenset({
+    "resolved",
+    "countered",
+    "fizzled",
+    "stepBegan",
+    "playerLost",
+    "gameOver",
+})
+
+
+def _is_pending_row(row):
+    """True while row does not resolve/counter/fizzle the stack, change step, or eliminate a player."""
+    events = row.get("events") or ()
+    return not any(e.get("type") in WINDOW_CLOSING_EVENTS for e in events)
+
+
+def pass_window(trace, i):
+    """Return trace indices from i through contiguous pending/pass rows (plus i+1 if present)."""
+    window = [i]
+    if i + 1 < len(trace):
+        window.append(i + 1)
+    k = i + 1
+    while k < len(trace) and _is_pending_row(trace[k]):
+        if k not in window:
+            window.append(k)
+        k += 1
+    return window
+
+
+def verify_event_frames(trace, frames):
+    """Verify every spell cast and active combat declaration is visible in recovered frames."""
+    # Consecutive passes/triggers before resolution still expose that same stack or combat.
+    for i, row in enumerate(trace):
+        for e in row["events"]:
+            kind = e["type"]
+            if kind == "attackersDeclared" and not e.get("attackers"):
+                continue
+            if kind in {"spellCast", "attackersDeclared", "blockersDeclared"}:
+                field = "stack" if kind == "spellCast" else "combat"
+                check(
+                    any(frames.get(j, {}).get(field) for j in pass_window(trace, i)),
+                    f"missed {kind} at {i}",
+                )
+
+
+def recover_frame(
+    i,
+    end,
+    final,
+    request,
+    entries,
+    trace,
+    lives,
+    *,
+    seat_count,
+    engine,
+    data_dir,
+    cache_dir,
+    points=(),
+    resume_fn=resume,
+):
+    """Recover a verified native state frame at trace index i, falling back across pending passes."""
+    if i == end:
+        state, idx = final, end
+    else:
+        state, idx = resume_fn(
+            request, entries, i + 1,
+            seat_count=seat_count, engine=engine, data_dir=data_dir, cache_dir=cache_dir,
+        )
+        k = i + 1
+        while state is None and k < end and _is_pending_row(trace[k]) and k not in points:
+            state, idx = resume_fn(
+                request, entries, k + 1,
+                seat_count=seat_count, engine=engine, data_dir=data_dir, cache_dir=cache_dir,
+            )
+            k += 1
+    if state is None:
+        return idx, None
+    check(state["turnNumber"] == trace[idx]["turn"], f"turn mismatch {idx}")
+    check([p["life"] for p in state["players"]] == lives[idx], f"life mismatch {idx}")
+    return idx, state
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         description="Recover native Solo Arcanum state frames for a validated .atrec replay."
@@ -261,19 +344,11 @@ def run(trace_path, out_dir=None, *, workers=DEFAULT_WORKERS, runtime=None, cach
     check(len(messages) == len(entries) + 1, "incomplete journal")
 
     def frame(i):
-        state, idx = (
-            (final, end)
-            if i == end
-            else resume(
-                request, entries, i + 1,
-                seat_count=seat_count, engine=eng, data_dir=data_dir, cache_dir=cache_dir,
-            )
+        return recover_frame(
+            i, end, final, request, entries, trace, lives,
+            seat_count=seat_count, engine=eng, data_dir=data_dir, cache_dir=cache_dir,
+            points=points,
         )
-        if state is None:
-            return idx, None
-        check(state["turnNumber"] == trace[idx]["turn"], f"turn mismatch {idx}")
-        check([p["life"] for p in state["players"]] == lives[idx], f"life mismatch {idx}")
-        return idx, state
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         frames = {}
@@ -283,13 +358,7 @@ def run(trace_path, out_dir=None, *, workers=DEFAULT_WORKERS, runtime=None, cach
 
     turns = sorted({x["turnNumber"] for x in frames.values()})
     check(turns == list(range(1, trace[-1]["turn"] + 1)), "incomplete turn coverage")
-    # A pass immediately after an event can still expose that same stack or combat.
-    for i, row in enumerate(trace):
-        for e in row["events"]:
-            kind = e["type"]
-            if kind in {"spellCast", "attackersDeclared", "blockersDeclared"}:
-                field = "stack" if kind == "spellCast" else "combat"
-                check(any(frames.get(j, {}).get(field) for j in (i, i + 1)), f"missed {kind} at {i}")
+    verify_event_frames(trace, frames)
 
     output = [header]
 
