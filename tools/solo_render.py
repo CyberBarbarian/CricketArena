@@ -29,19 +29,34 @@ async function play(){
   for(let i=0;i<120&&!window.__arcanePreview;i++)await wait(50);
   if(!window.__arcanePreview) {send('renderer unavailable');send('end');return}
   for(let i=0;i<states.length;i++){
-    const [state,samples]=states[i];
+    const [state,samples,intervalMs]=states[i];
     state.stack.reverse();
     window.__arcanePreview.patch(()=>state);
     if(i===0) await wait(1550);
-    for(let j=0;j<samples;j++){
-      const start=performance.now();
-      await wait(samples===1?540:12);
-      await new Promise(resolve=>{
-       const receive=e=>{if(e.data==='rendered'){chrome.webview.removeEventListener('message',receive);resolve()}};
-       chrome.webview.addEventListener('message',receive);
-       send('frame');
-      });
-      await wait(Math.max(0,80-(performance.now()-start)));
+    if(intervalMs){
+      const t0=performance.now();
+      for(let j=0;j<samples;j++){
+        if(j>0){
+          const rem=t0+j*intervalMs-performance.now();
+          if(rem>1) await wait(rem);
+        }
+        await new Promise(resolve=>{
+          const receive=e=>{if(e.data==='rendered'){chrome.webview.removeEventListener('message',receive);resolve()}};
+          chrome.webview.addEventListener('message',receive);
+          send('frame');
+        });
+      }
+    }else{
+      for(let j=0;j<samples;j++){
+        const start=performance.now();
+        await wait(samples===1?540:12);
+        await new Promise(resolve=>{
+         const receive=e=>{if(e.data==='rendered'){chrome.webview.removeEventListener('message',receive);resolve()}};
+         chrome.webview.addEventListener('message',receive);
+         send('frame');
+        });
+        await wait(Math.max(0,80-(performance.now()-start)));
+      }
     }
   }
   send('end');
@@ -289,6 +304,21 @@ def expected_output_frames(total_units, fps=DEFAULT_FPS):
     return expected, tolerance
 
 
+def wgc_frame_schedule(timeline, fps):
+    """Map legacy 80ms timeline units to exact integer output frames at target fps."""
+    acc = 0
+    prev_out = 0
+    schedule = []
+    max_live = max(1, round(0.95 * fps))
+    for s, n in timeline:
+        acc += n
+        next_out = round(acc * INPUT_FPS_DEN * fps / INPUT_FPS_NUM)
+        count = max(1, next_out - prev_out)
+        prev_out = next_out
+        schedule.append((s, count, min(max_live, count)))
+    return schedule, prev_out
+
+
 def installed_art(frames):
     """Resolve only cards visible in this replay, never faces of hidden cards."""
     requested = set()
@@ -308,8 +338,8 @@ def installed_art(frames):
             for child in obj.values():
                 visit(child)
 
-    for frame, _ in frames:
-        visit(frame)
+    for item in frames:
+        visit(item[0])
     root = Path(os.environ.get("APPDATA", "")) / "dev.arcanetable.desktop/card-images"
     needed = {image_key(n) for n in requested}
     paths = {}
@@ -406,10 +436,12 @@ def client_resources(frames):
     return respond
 
 
-def preview(frames):
+def preview(frames, *, wgc=False):
     respond = client_resources(frames)
+    cmd = [D / "surface.exe", "--wgc"] if wgc else [D / "surface.exe"]
+    last_bgra = None
     with subprocess.Popen(
-        [D / "surface.exe"],
+        cmd,
         cwd=ROOT,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -426,6 +458,13 @@ def preview(frames):
                     p.stdin.flush()
                 elif kind == b"jpg":
                     yield data
+                elif kind == b"bgra":
+                    last_bgra = data
+                    yield data
+                elif kind == b"same":
+                    if last_bgra is None:
+                        raise RuntimeError("received same before initial bgra frame")
+                    yield last_bgra
                 else:
                     print(data.decode(errors="replace")[:220], flush=True)
         finally:
@@ -456,41 +495,72 @@ def verify_video(path, expected, *, tolerance=0):
         raise RuntimeError(f"check blank/error panel near frame {contrast.argmin()}")
 
 
-def render(frames, names, output_mp4, *, fps=DEFAULT_FPS):
+def render(frames, names, output_mp4, *, fps=DEFAULT_FPS, wgc=False):
     imageio_ffmpeg = _import_ffmpeg()
     output_mp4 = Path(output_mp4)
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     captions, timeline, total = build_captions_and_timeline(frames, names)
-    expected, tolerance = expected_output_frames(total, fps=fps)
+    if wgc:
+        schedule, total_out = wgc_frame_schedule(timeline, fps)
+        expected, tolerance = total_out, 0
+    else:
+        expected, tolerance = expected_output_frames(total, fps=fps)
 
     with tempfile.TemporaryDirectory(dir=output_mp4.parent) as work_str:
         work = Path(work_str)
         (work / "match.ass").write_text("\n".join(captions), encoding="utf-8-sig")
         movie = work / "render-in-progress.mp4"
-        cmd = [
-            imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y",
-            "-f", "mjpeg", "-framerate", f"{INPUT_FPS_NUM}/{INPUT_FPS_DEN}",
-            "-i", "pipe:0",
-            "-vf", f"ass=match.ass,fps={fps},crop=1920:1080:0:0,scale=out_range=tv,format=yuv420p",
-            "-pix_fmt", "yuv420p", "-c:v", "libx264",
-            "-crf", "17", "-preset", "veryfast", "-threads", "4", "-movflags", "+faststart",
-            str(movie),
-        ]
-        print("frames", total, "seconds", total * 0.08, "fps", fps, flush=True)
-        with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, creationflags=CREATE_NO_WINDOW) as encoder:
-            stream = preview([(s, min(11, n)) for s, n in timeline])
-            for i, (s, n) in enumerate(timeline):
-                for j in range(n):
-                    if j < 11:
-                        data = next(stream)
-                    encoder.stdin.write(data)
-                if i % 25 == 0:
-                    print("rendered", i, s["turnNumber"], flush=True)
-            if next(stream, None) is not None:
-                raise RuntimeError("extra frames")
-            encoder.stdin.close()
-            if encoder.wait():
-                raise RuntimeError("encode failed")
+        if wgc:
+            cmd = [
+                imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y",
+                "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", "1920x1080",
+                "-framerate", str(fps), "-i", "pipe:0",
+                "-vf", "ass=match.ass,scale=out_range=tv,format=yuv420p",
+                "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                "-crf", "17", "-preset", "veryfast", "-threads", "4", "-movflags", "+faststart",
+                str(movie),
+            ]
+            print("wgc frames", total_out, "seconds", round(total * 0.08, 2), "fps", fps, flush=True)
+            interval_ms = 1000.0 / float(fps)
+            with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, creationflags=CREATE_NO_WINDOW) as encoder:
+                stream = preview([(s, live, interval_ms) for s, _, live in schedule], wgc=True)
+                for i, (s, count, live) in enumerate(schedule):
+                    for j in range(count):
+                        if j < live:
+                            data = next(stream)
+                        encoder.stdin.write(data)
+                    if i % 25 == 0:
+                        print("rendered", i, s["turnNumber"], flush=True)
+                if next(stream, None) is not None:
+                    raise RuntimeError("extra frames")
+                encoder.stdin.close()
+                if encoder.wait():
+                    raise RuntimeError("encode failed")
+        else:
+            cmd = [
+                imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y",
+                "-f", "mjpeg", "-framerate", f"{INPUT_FPS_NUM}/{INPUT_FPS_DEN}",
+                "-i", "pipe:0",
+                "-vf", f"ass=match.ass,fps={fps},crop=1920:1080:0:0,scale=out_range=tv,format=yuv420p",
+                "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                "-crf", "17", "-preset", "veryfast", "-threads", "4", "-movflags", "+faststart",
+                str(movie),
+            ]
+            print("frames", total, "seconds", total * 0.08, "fps", fps, flush=True)
+            with subprocess.Popen(cmd, cwd=work, stdin=subprocess.PIPE, creationflags=CREATE_NO_WINDOW) as encoder:
+                stream = preview([(s, min(11, n)) for s, n in timeline])
+                for i, (s, n) in enumerate(timeline):
+                    for j in range(n):
+                        if j < 11:
+                            data = next(stream)
+                        encoder.stdin.write(data)
+                    if i % 25 == 0:
+                        print("rendered", i, s["turnNumber"], flush=True)
+                if next(stream, None) is not None:
+                    raise RuntimeError("extra frames")
+                encoder.stdin.close()
+                if encoder.wait():
+                    raise RuntimeError("encode failed")
         verify_video(movie, expected, tolerance=tolerance)
         movie.replace(output_mp4)
     return output_mp4
@@ -522,6 +592,11 @@ def build_parser():
         type=positive_int,
         default=DEFAULT_FPS,
         help=f"Output video framerate (default: {DEFAULT_FPS})",
+    )
+    parser.add_argument(
+        "--wgc",
+        action="store_true",
+        help="Capture native BGRA at --fps via Direct3D11 WGC for smooth 30/60fps animations",
     )
     return parser
 
@@ -555,7 +630,7 @@ def main(argv=None):
         for i, data in enumerate(preview([(s, 1) for s in sample_frames])):
             (ctx["out_dir"] / f"preview-{i}.jpg").write_bytes(data)
         return
-    render(frames, names, ctx["output_mp4"], fps=args.fps)
+    render(frames, names, ctx["output_mp4"], fps=args.fps, wgc=args.wgc)
 
 
 if __name__ == "__main__":

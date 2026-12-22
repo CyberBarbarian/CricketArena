@@ -194,17 +194,25 @@ class CliArgumentParsingTests(unittest.TestCase):
         self.assertIsNone(defaults.output_mp4)
         self.assertFalse(defaults.check)
         self.assertEqual(defaults.fps, 25)
+        self.assertFalse(defaults.wgc)
 
         custom = srd.parse_args([
             "--out", "out/g21",
             "--output-mp4", "videos/g21.mp4",
             "--check",
-            "--fps", "30",
+            "--fps", "60",
+            "--wgc",
         ])
         self.assertEqual(custom.out, Path("out/g21"))
         self.assertEqual(custom.output_mp4, Path("videos/g21.mp4"))
         self.assertTrue(custom.check)
-        self.assertEqual(custom.fps, 30)
+        self.assertEqual(custom.fps, 60)
+        self.assertTrue(custom.wgc)
+
+        schedule, total_out = srd.wgc_frame_schedule([({"t": 1}, 10), ({"t": 2}, 25), ({"t": 3}, 60)], fps=60)
+        self.assertEqual(total_out, round(95 * 0.08 * 60))
+        self.assertEqual(sum(count for _, count, _ in schedule), total_out)
+        self.assertTrue(all(1 <= live <= count for _, count, live in schedule))
 
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             srd.parse_args(["--fps", "0"])
