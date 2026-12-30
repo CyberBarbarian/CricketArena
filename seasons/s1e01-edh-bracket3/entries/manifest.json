@@ -1,0 +1,202 @@
+{
+  "round-1": {
+    "claude-code": {
+      "digest": "1dec1966285712f9ca529264a89049b3a9616d573bbd6519b1c128332ce0ac88",
+      "commanders": [
+        "Aesi, Tyrant of Gyre Strait"
+      ],
+      "main_py_lines": 1333,
+      "bot_files": [
+        "main.py",
+        "meta.json.gz",
+        "sdk.py"
+      ]
+    },
+    "codex": {
+      "digest": "22c815b0a3a0a5c196ced5f410c1d74967df6a37b31b2ea06043cf5c90406099",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 914,
+      "bot_files": [
+        "catalog.gz",
+        "main.py",
+        "sdk.py"
+      ]
+    },
+    "deepseek-dsh": {
+      "digest": "9d406304c3cdcc465f23159ec0fef1bc88bbefbffe548911658fadda11d9c31d",
+      "commanders": [
+        "Chulane, Teller of Tales"
+      ],
+      "main_py_lines": 649,
+      "bot_files": [
+        "main.py",
+        "meta.json.gz",
+        "sdk.py"
+      ]
+    },
+    "gemini": {
+      "digest": "65d4f4f8e756435ed6f1192755e2723f7cd2bbc65f3a78c091ef09be80509b6a",
+      "commanders": [
+        "Winota, Joiner of Forces"
+      ],
+      "main_py_lines": 1018,
+      "bot_files": [
+        "catalog.json.gz",
+        "main.py",
+        "sdk.py"
+      ]
+    }
+  },
+  "round-2": {
+    "claude-code": {
+      "digest": "afa641122be2802e91c83509f71b0ad623002b5935378088ed04c62a815cc632",
+      "commanders": [
+        "Aesi, Tyrant of Gyre Strait"
+      ],
+      "main_py_lines": 1589,
+      "bot_files": [
+        "main.py",
+        "meta.json.gz",
+        "sdk.py"
+      ]
+    },
+    "codex": {
+      "digest": "50be194db7425acbdef951d939887f5e2059abdedfd0bc7d59bc09b8e49dfd83",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 1125,
+      "bot_files": [
+        "catalog.gz",
+        "main.py",
+        "sdk.py"
+      ]
+    },
+    "deepseek-dsh": {
+      "digest": "63198aba88622cf195efdbeecf8cf26495c13049130bc34394da329772c36161",
+      "commanders": [
+        "Chulane, Teller of Tales"
+      ],
+      "main_py_lines": 761,
+      "bot_files": [
+        "main.py",
+        "meta.json.gz",
+        "sdk.py"
+      ]
+    },
+    "gemini": {
+      "digest": "5f6af80471563551bbbd83ffe08a598f2fc25cb40814e18bbf3ce8e72c6dc8a4",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 942,
+      "bot_files": [
+        "catalog.json.gz",
+        "main.py",
+        "sdk.py"
+      ]
+    }
+  },
+  "round-3": {
+    "claude-code": {
+      "digest": "ec7b7d6a09c9d0088925595fa45a971848cc49744ba6b53912cc813b36d8a989",
+      "commanders": [
+        "Aesi, Tyrant of Gyre Strait"
+      ],
+      "main_py_lines": 1728,
+      "bot_files": [
+        "main.py",
+        "meta.json.gz",
+        "sdk.py"
+      ]
+    },
+    "codex": {
+      "digest": "06303dcf6520dcda14d93c89cfbe224d4ccee43280aa376b9ca8e9b9d8656333",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 1407,
+      "bot_files": [
+        "catalog.gz",
+        "main.py",
+        "sdk.py"
+      ]
+    },
+    "deepseek-dsh": {
+      "digest": "fc7e5721ded930ad402493b4fb7026a5a51f1cab0d5741d68e0d65a82d25c0a8",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 603,
+      "bot_files": [
+        "main.py",
+        "meta.json.gz",
+        "sdk.py"
+      ]
+    },
+    "gemini": {
+      "digest": "add9629aa121aef99189edae84b63f0607eb013b87286b11565eefc861d1f850",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 1263,
+      "bot_files": [
+        "catalog.json.gz",
+        "main.py",
+        "sdk.py"
+      ]
+    }
+  },
+  "round-4": {
+    "claude-code": {
+      "digest": "0d3a55cb4adb3f700d7024af031e144c4566bc9e5dafbfa61580c16fb610367a",
+      "commanders": [
+        "Aesi, Tyrant of Gyre Strait"
+      ],
+      "main_py_lines": 1768,
+      "bot_files": [
+        "main.py",
+        "meta.json.gz",
+        "sdk.py"
+      ]
+    },
+    "codex": {
+      "digest": "205cb172fc3cf9fc19718039d18c940422251f1c26a4a5283a6d5d57e1f5a162",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 1609,
+      "bot_files": [
+        "catalog.gz",
+        "main.py",
+        "sdk.py"
+      ]
+    },
+    "deepseek-dsh": {
+      "digest": "9dc9c5c45ea9a97b3cfcfaa51fc87f51e491821dd28a4394839d59e3e560b3c2",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 720,
+      "bot_files": [
+        "main.py",
+        "meta.json.gz",
+        "sdk.py"
+      ]
+    },
+    "gemini": {
+      "digest": "09c03131426388fcf8fbe113895785f7b43ebac6321bea143073f7ca5e929bb9",
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "main_py_lines": 1966,
+      "bot_files": [
+        "catalog.json.gz",
+        "main.py",
+        "sdk.py"
+      ]
+    }
+  }
+}

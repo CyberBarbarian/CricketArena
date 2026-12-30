@@ -1,0 +1,14 @@
+{
+  "bracket": 3,
+  "games_per_round": 24,
+  "initial_minutes": 60,
+  "latency_compensation": true,
+  "players": [
+    "deepseek-dsh",
+    "gemini",
+    "claude-code",
+    "codex"
+  ],
+  "revision_minutes": 30,
+  "title": "CricketArena S1E01 · Bracket 3 Four-Player EDH AI Benchmark (4 Rounds, 96 Games)"
+}

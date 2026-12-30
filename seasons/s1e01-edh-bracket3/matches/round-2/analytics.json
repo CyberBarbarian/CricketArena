@@ -1,0 +1,1225 @@
+{
+  "draws": 0,
+  "games": [
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 421,
+          "max": 133.402,
+          "mean": 1.908
+        },
+        "codex": {
+          "count": 442,
+          "max": 103.892,
+          "mean": 2.448
+        },
+        "deepseek-dsh": {
+          "count": 482,
+          "max": 220.908,
+          "mean": 2.032
+        },
+        "gemini": {
+          "count": 378,
+          "max": 6.121,
+          "mean": 1.613
+        }
+      },
+      "forfeits": {
+        "deepseek-dsh": "illegalAction"
+      },
+      "game_id": "r2-g1",
+      "placements": {
+        "claude-code": 3,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 4
+      },
+      "seats": [
+        "gemini",
+        "codex",
+        "deepseek-dsh",
+        "claude-code"
+      ],
+      "seed": 8316094667594875,
+      "steps": 1723,
+      "turns": 36,
+      "win_reason": "forfeit",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 452,
+          "max": 40.916,
+          "mean": 1.694
+        },
+        "codex": {
+          "count": 540,
+          "max": 226.28,
+          "mean": 2.175
+        },
+        "deepseek-dsh": {
+          "count": 565,
+          "max": 5.927,
+          "mean": 1.472
+        },
+        "gemini": {
+          "count": 543,
+          "max": 54.536,
+          "mean": 1.706
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g2",
+      "placements": {
+        "claude-code": 4,
+        "codex": 3,
+        "deepseek-dsh": 1,
+        "gemini": 2
+      },
+      "seats": [
+        "codex",
+        "deepseek-dsh",
+        "claude-code",
+        "gemini"
+      ],
+      "seed": 6745601266017409,
+      "steps": 2100,
+      "turns": 43,
+      "win_reason": "life_zero",
+      "winner": "deepseek-dsh"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 325,
+          "max": 4.432,
+          "mean": 1.447
+        },
+        "codex": {
+          "count": 309,
+          "max": 50.523,
+          "mean": 1.586
+        },
+        "deepseek-dsh": {
+          "count": 340,
+          "max": 227.045,
+          "mean": 2.119
+        },
+        "gemini": {
+          "count": 305,
+          "max": 6.29,
+          "mean": 1.446
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g3",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "deepseek-dsh",
+        "claude-code",
+        "gemini",
+        "codex"
+      ],
+      "seed": 8235106980668979,
+      "steps": 1279,
+      "turns": 24,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 146,
+          "max": 4.443,
+          "mean": 1.176
+        },
+        "codex": {
+          "count": 136,
+          "max": 11.315,
+          "mean": 1.21
+        },
+        "deepseek-dsh": {
+          "count": 136,
+          "max": 68.612,
+          "mean": 1.667
+        },
+        "gemini": {
+          "count": 139,
+          "max": 3.312,
+          "mean": 1.12
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g4",
+      "placements": {
+        "claude-code": 2,
+        "codex": 2,
+        "deepseek-dsh": 2,
+        "gemini": 1
+      },
+      "seats": [
+        "claude-code",
+        "gemini",
+        "codex",
+        "deepseek-dsh"
+      ],
+      "seed": 4210532825109982,
+      "steps": 557,
+      "turns": 14,
+      "win_reason": "alternate_win",
+      "winner": "gemini"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 208,
+          "max": 4.188,
+          "mean": 1.552
+        },
+        "codex": {
+          "count": 206,
+          "max": 43.762,
+          "mean": 1.771
+        },
+        "deepseek-dsh": {
+          "count": 205,
+          "max": 4.2,
+          "mean": 1.501
+        },
+        "gemini": {
+          "count": 207,
+          "max": 36.389,
+          "mean": 1.754
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g5",
+      "placements": {
+        "claude-code": 2,
+        "codex": 2,
+        "deepseek-dsh": 2,
+        "gemini": 1
+      },
+      "seats": [
+        "codex",
+        "claude-code",
+        "deepseek-dsh",
+        "gemini"
+      ],
+      "seed": 8535437000025440,
+      "steps": 826,
+      "turns": 20,
+      "win_reason": "alternate_win",
+      "winner": "gemini"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 785,
+          "max": 224.992,
+          "mean": 4.035
+        },
+        "codex": {
+          "count": 680,
+          "max": 199.463,
+          "mean": 1.87
+        },
+        "deepseek-dsh": {
+          "count": 529,
+          "max": 212.057,
+          "mean": 1.821
+        },
+        "gemini": {
+          "count": 269,
+          "max": 6.712,
+          "mean": 1.456
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g6",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 3,
+        "gemini": 4
+      },
+      "seats": [
+        "gemini",
+        "codex",
+        "claude-code",
+        "deepseek-dsh"
+      ],
+      "seed": 4095101863152496,
+      "steps": 2263,
+      "turns": 39,
+      "win_reason": "empty_library",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 276,
+          "max": 4.408,
+          "mean": 1.27
+        },
+        "codex": {
+          "count": 276,
+          "max": 36.181,
+          "mean": 1.347
+        },
+        "deepseek-dsh": {
+          "count": 258,
+          "max": 7.028,
+          "mean": 1.261
+        },
+        "gemini": {
+          "count": 253,
+          "max": 8.888,
+          "mean": 1.517
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g7",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "claude-code",
+        "deepseek-dsh",
+        "gemini",
+        "codex"
+      ],
+      "seed": 7521452319582491,
+      "steps": 1063,
+      "turns": 24,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 154,
+          "max": 100.547,
+          "mean": 1.936
+        },
+        "codex": {
+          "count": 157,
+          "max": 4.999,
+          "mean": 1.25
+        },
+        "deepseek-dsh": {
+          "count": 167,
+          "max": 8.683,
+          "mean": 1.252
+        },
+        "gemini": {
+          "count": 162,
+          "max": 6.632,
+          "mean": 1.279
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g8",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "deepseek-dsh",
+        "gemini",
+        "codex",
+        "claude-code"
+      ],
+      "seed": 8538430717533519,
+      "steps": 640,
+      "turns": 15,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 189,
+          "max": 3.677,
+          "mean": 1.303
+        },
+        "codex": {
+          "count": 199,
+          "max": 6.753,
+          "mean": 1.248
+        },
+        "deepseek-dsh": {
+          "count": 206,
+          "max": 9.264,
+          "mean": 1.244
+        },
+        "gemini": {
+          "count": 201,
+          "max": 33.341,
+          "mean": 1.413
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g9",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "deepseek-dsh",
+        "claude-code",
+        "codex",
+        "gemini"
+      ],
+      "seed": 6960085064284990,
+      "steps": 795,
+      "turns": 19,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 317,
+          "max": 7.715,
+          "mean": 1.389
+        },
+        "codex": {
+          "count": 320,
+          "max": 49.387,
+          "mean": 1.389
+        },
+        "deepseek-dsh": {
+          "count": 321,
+          "max": 243.833,
+          "mean": 1.963
+        },
+        "gemini": {
+          "count": 330,
+          "max": 7.335,
+          "mean": 1.424
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g10",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "gemini",
+        "deepseek-dsh",
+        "claude-code",
+        "codex"
+      ],
+      "seed": 8208669902621947,
+      "steps": 1288,
+      "turns": 28,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 308,
+          "max": 41.778,
+          "mean": 1.501
+        },
+        "codex": {
+          "count": 313,
+          "max": 11.196,
+          "mean": 1.345
+        },
+        "deepseek-dsh": {
+          "count": 319,
+          "max": 217.308,
+          "mean": 2.073
+        },
+        "gemini": {
+          "count": 308,
+          "max": 6.671,
+          "mean": 1.364
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g11",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "claude-code",
+        "codex",
+        "gemini",
+        "deepseek-dsh"
+      ],
+      "seed": 5308477389374288,
+      "steps": 1248,
+      "turns": 26,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 249,
+          "max": 105.549,
+          "mean": 2.039
+        },
+        "codex": {
+          "count": 259,
+          "max": 7.527,
+          "mean": 1.423
+        },
+        "deepseek-dsh": {
+          "count": 253,
+          "max": 4.723,
+          "mean": 1.247
+        },
+        "gemini": {
+          "count": 257,
+          "max": 9.586,
+          "mean": 1.571
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g12",
+      "placements": {
+        "claude-code": 2,
+        "codex": 2,
+        "deepseek-dsh": 2,
+        "gemini": 1
+      },
+      "seats": [
+        "codex",
+        "gemini",
+        "deepseek-dsh",
+        "claude-code"
+      ],
+      "seed": 6062381903365904,
+      "steps": 1018,
+      "turns": 22,
+      "win_reason": "alternate_win",
+      "winner": "gemini"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 145,
+          "max": 3.8,
+          "mean": 1.182
+        },
+        "codex": {
+          "count": 145,
+          "max": 7.521,
+          "mean": 1.113
+        },
+        "deepseek-dsh": {
+          "count": 149,
+          "max": 6.212,
+          "mean": 0.984
+        },
+        "gemini": {
+          "count": 150,
+          "max": 9.949,
+          "mean": 1.226
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g13",
+      "placements": {
+        "claude-code": 2,
+        "codex": 2,
+        "deepseek-dsh": 2,
+        "gemini": 1
+      },
+      "seats": [
+        "deepseek-dsh",
+        "gemini",
+        "claude-code",
+        "codex"
+      ],
+      "seed": 7100093122425814,
+      "steps": 589,
+      "turns": 14,
+      "win_reason": "alternate_win",
+      "winner": "gemini"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 202,
+          "max": 4.205,
+          "mean": 1.42
+        },
+        "codex": {
+          "count": 210,
+          "max": 11.058,
+          "mean": 1.336
+        },
+        "deepseek-dsh": {
+          "count": 210,
+          "max": 55.455,
+          "mean": 1.587
+        },
+        "gemini": {
+          "count": 208,
+          "max": 11.074,
+          "mean": 1.445
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g14",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "gemini",
+        "claude-code",
+        "codex",
+        "deepseek-dsh"
+      ],
+      "seed": 7908828877254403,
+      "steps": 830,
+      "turns": 19,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 88,
+          "max": 3.731,
+          "mean": 1.246
+        },
+        "codex": {
+          "count": 99,
+          "max": 39.812,
+          "mean": 1.547
+        },
+        "deepseek-dsh": {
+          "count": 92,
+          "max": 2.907,
+          "mean": 1.159
+        },
+        "gemini": {
+          "count": 88,
+          "max": 40.113,
+          "mean": 1.723
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g15",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "claude-code",
+        "codex",
+        "deepseek-dsh",
+        "gemini"
+      ],
+      "seed": 5038284885390905,
+      "steps": 367,
+      "turns": 10,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 291,
+          "max": 103.704,
+          "mean": 1.949
+        },
+        "codex": {
+          "count": 302,
+          "max": 4.775,
+          "mean": 1.362
+        },
+        "deepseek-dsh": {
+          "count": 298,
+          "max": 9.381,
+          "mean": 1.334
+        },
+        "gemini": {
+          "count": 378,
+          "max": 251.94,
+          "mean": 2.168
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g16",
+      "placements": {
+        "claude-code": 2,
+        "codex": 2,
+        "deepseek-dsh": 2,
+        "gemini": 1
+      },
+      "seats": [
+        "codex",
+        "deepseek-dsh",
+        "gemini",
+        "claude-code"
+      ],
+      "seed": 507548626651485,
+      "steps": 1269,
+      "turns": 27,
+      "win_reason": "alternate_win",
+      "winner": "gemini"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 187,
+          "max": 99.876,
+          "mean": 1.842
+        },
+        "codex": {
+          "count": 190,
+          "max": 198.372,
+          "mean": 2.334
+        },
+        "deepseek-dsh": {
+          "count": 191,
+          "max": 2.803,
+          "mean": 1.185
+        },
+        "gemini": {
+          "count": 186,
+          "max": 2.827,
+          "mean": 1.306
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g17",
+      "placements": {
+        "claude-code": 2,
+        "codex": 2,
+        "deepseek-dsh": 2,
+        "gemini": 1
+      },
+      "seats": [
+        "deepseek-dsh",
+        "codex",
+        "gemini",
+        "claude-code"
+      ],
+      "seed": 8681047651212187,
+      "steps": 754,
+      "turns": 19,
+      "win_reason": "alternate_win",
+      "winner": "gemini"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 263,
+          "max": 7.164,
+          "mean": 1.366
+        },
+        "codex": {
+          "count": 268,
+          "max": 33.597,
+          "mean": 1.365
+        },
+        "deepseek-dsh": {
+          "count": 269,
+          "max": 252.666,
+          "mean": 2.16
+        },
+        "gemini": {
+          "count": 268,
+          "max": 8.666,
+          "mean": 1.411
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g18",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "gemini",
+        "claude-code",
+        "deepseek-dsh",
+        "codex"
+      ],
+      "seed": 5135897881427173,
+      "steps": 1068,
+      "turns": 24,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 759,
+          "max": 118.935,
+          "mean": 3.131
+        },
+        "codex": {
+          "count": 611,
+          "max": 7.206,
+          "mean": 1.646
+        },
+        "deepseek-dsh": {
+          "count": 593,
+          "max": 38.109,
+          "mean": 1.609
+        },
+        "gemini": {
+          "count": 646,
+          "max": 256.105,
+          "mean": 2.011
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g19",
+      "placements": {
+        "claude-code": 2,
+        "codex": 3,
+        "deepseek-dsh": 4,
+        "gemini": 1
+      },
+      "seats": [
+        "codex",
+        "gemini",
+        "claude-code",
+        "deepseek-dsh"
+      ],
+      "seed": 922787712113764,
+      "steps": 2609,
+      "turns": 44,
+      "win_reason": "empty_library",
+      "winner": "gemini"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 456,
+          "max": 8.912,
+          "mean": 1.502
+        },
+        "codex": {
+          "count": 297,
+          "max": 42.693,
+          "mean": 1.366
+        },
+        "deepseek-dsh": {
+          "count": 385,
+          "max": 10.481,
+          "mean": 1.295
+        },
+        "gemini": {
+          "count": 336,
+          "max": 38.594,
+          "mean": 1.491
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g20",
+      "placements": {
+        "claude-code": 1,
+        "codex": 4,
+        "deepseek-dsh": 2,
+        "gemini": 3
+      },
+      "seats": [
+        "claude-code",
+        "deepseek-dsh",
+        "codex",
+        "gemini"
+      ],
+      "seed": 164995228890240,
+      "steps": 1474,
+      "turns": 30,
+      "win_reason": "poison",
+      "winner": "claude-code"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 243,
+          "max": 114.338,
+          "mean": 1.698
+        },
+        "codex": {
+          "count": 244,
+          "max": 5.01,
+          "mean": 1.183
+        },
+        "deepseek-dsh": {
+          "count": 242,
+          "max": 6.033,
+          "mean": 1.123
+        },
+        "gemini": {
+          "count": 237,
+          "max": 33.063,
+          "mean": 1.368
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g21",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "gemini",
+        "deepseek-dsh",
+        "codex",
+        "claude-code"
+      ],
+      "seed": 2259807936823543,
+      "steps": 966,
+      "turns": 23,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 173,
+          "max": 4.249,
+          "mean": 1.078
+        },
+        "codex": {
+          "count": 166,
+          "max": 31.358,
+          "mean": 1.433
+        },
+        "deepseek-dsh": {
+          "count": 170,
+          "max": 4.879,
+          "mean": 1.089
+        },
+        "gemini": {
+          "count": 168,
+          "max": 4.467,
+          "mean": 1.099
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g22",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "claude-code",
+        "gemini",
+        "deepseek-dsh",
+        "codex"
+      ],
+      "seed": 4601114163928926,
+      "steps": 677,
+      "turns": 16,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 400,
+          "max": 5.766,
+          "mean": 1.451
+        },
+        "codex": {
+          "count": 408,
+          "max": 6.016,
+          "mean": 1.319
+        },
+        "deepseek-dsh": {
+          "count": 426,
+          "max": 11.099,
+          "mean": 1.189
+        },
+        "gemini": {
+          "count": 407,
+          "max": 39.352,
+          "mean": 1.418
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g23",
+      "placements": {
+        "claude-code": 2,
+        "codex": 2,
+        "deepseek-dsh": 2,
+        "gemini": 1
+      },
+      "seats": [
+        "deepseek-dsh",
+        "codex",
+        "claude-code",
+        "gemini"
+      ],
+      "seed": 2683984512301770,
+      "steps": 1641,
+      "turns": 36,
+      "win_reason": "alternate_win",
+      "winner": "gemini"
+    },
+    {
+      "decision_ms": {
+        "claude-code": {
+          "count": 377,
+          "max": 9.384,
+          "mean": 1.377
+        },
+        "codex": {
+          "count": 375,
+          "max": 3.569,
+          "mean": 1.257
+        },
+        "deepseek-dsh": {
+          "count": 384,
+          "max": 49.77,
+          "mean": 1.355
+        },
+        "gemini": {
+          "count": 370,
+          "max": 17.646,
+          "mean": 1.361
+        }
+      },
+      "forfeits": {},
+      "game_id": "r2-g24",
+      "placements": {
+        "claude-code": 2,
+        "codex": 1,
+        "deepseek-dsh": 2,
+        "gemini": 2
+      },
+      "seats": [
+        "codex",
+        "claude-code",
+        "gemini",
+        "deepseek-dsh"
+      ],
+      "seed": 5162631266819078,
+      "steps": 1506,
+      "turns": 33,
+      "win_reason": "alternate_win",
+      "winner": "codex"
+    }
+  ],
+  "plan_id": "39e1c928b2e6e661ecc63d44451cb90d2d0f6db3ceeb8f89684348b606aee19d",
+  "players": {
+    "claude-code": {
+      "bot_stats": {
+        "changed_vs_prev_round": true,
+        "files_count": 3,
+        "main_py_lines": 1589,
+        "total_bytes": 1660743
+      },
+      "commanders": [
+        "Aesi, Tyrant of Gyre Strait"
+      ],
+      "decision_ms": {
+        "count": 7414,
+        "max": 224.992,
+        "mean": 1.97
+      },
+      "deck_changes_vs_prev_round": {
+        "cards_added": 8,
+        "cards_removed": 8,
+        "commander_changed": false,
+        "jaccard_distance": 0.148148
+      },
+      "development": {
+        "attempts": 46,
+        "credited_seconds": 0.0,
+        "effective_seconds": 1304.321,
+        "elapsed": 1304.54,
+        "restarts": 0,
+        "retries": 0,
+        "token_breakdown": {
+          "cached_tokens": 6479055,
+          "input_tokens": 6694309,
+          "output_tokens": 107051,
+          "reasoning_tokens": 73550,
+          "total_tokens": 6801360,
+          "usage_events": 46
+        },
+        "tokens": 6801360
+      },
+      "forfeits_count": 0,
+      "mean_placement": 2.0833,
+      "wins": 1
+    },
+    "codex": {
+      "bot_stats": {
+        "changed_vs_prev_round": true,
+        "files_count": 3,
+        "main_py_lines": 1125,
+        "total_bytes": 336427
+      },
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "decision_ms": {
+        "count": 7152,
+        "max": 226.28,
+        "mean": 1.589
+      },
+      "deck_changes_vs_prev_round": {
+        "cards_added": 4,
+        "cards_removed": 4,
+        "commander_changed": false,
+        "jaccard_distance": 0.076923
+      },
+      "development": {
+        "attempts": 191,
+        "credited_seconds": 0.0,
+        "effective_seconds": 1693.901,
+        "elapsed": 1694.71,
+        "restarts": 0,
+        "retries": 0,
+        "token_breakdown": {
+          "cached_tokens": 24705827,
+          "input_tokens": 24967956,
+          "output_tokens": 50804,
+          "reasoning_tokens": 15575,
+          "total_tokens": 25018760,
+          "usage_events": 191
+        },
+        "tokens": 25018760
+      },
+      "forfeits_count": 0,
+      "mean_placement": 1.5833,
+      "wins": 14
+    },
+    "deepseek-dsh": {
+      "bot_stats": {
+        "changed_vs_prev_round": true,
+        "files_count": 3,
+        "main_py_lines": 761,
+        "total_bytes": 438876
+      },
+      "commanders": [
+        "Chulane, Teller of Tales"
+      ],
+      "decision_ms": {
+        "count": 7190,
+        "max": 252.666,
+        "mean": 1.551
+      },
+      "deck_changes_vs_prev_round": {
+        "cards_added": 13,
+        "cards_removed": 13,
+        "commander_changed": false,
+        "jaccard_distance": 0.230088
+      },
+      "development": {
+        "attempts": 120,
+        "credited_seconds": 1.2972,
+        "effective_seconds": 1619.206,
+        "elapsed": 1621.15,
+        "restarts": 0,
+        "retries": 1,
+        "token_breakdown": {
+          "cached_tokens": 12318976,
+          "input_tokens": 12627502,
+          "output_tokens": 128711,
+          "reasoning_tokens": 100810,
+          "total_tokens": 12756213,
+          "usage_events": 119
+        },
+        "tokens": 12756213
+      },
+      "forfeits_count": 1,
+      "mean_placement": 2.0833,
+      "wins": 1
+    },
+    "gemini": {
+      "bot_stats": {
+        "changed_vs_prev_round": true,
+        "files_count": 3,
+        "main_py_lines": 942,
+        "total_bytes": 354709
+      },
+      "commanders": [
+        "Doctor Doom, Unrivaled"
+      ],
+      "decision_ms": {
+        "count": 6794,
+        "max": 256.105,
+        "mean": 1.549
+      },
+      "deck_changes_vs_prev_round": {
+        "cards_added": 87,
+        "cards_removed": 87,
+        "commander_changed": true,
+        "jaccard_distance": 0.930481
+      },
+      "development": {
+        "attempts": 64,
+        "credited_seconds": 0.0,
+        "effective_seconds": 1711.892,
+        "elapsed": 1712.1,
+        "restarts": 0,
+        "retries": 0,
+        "token_breakdown": {
+          "cached_tokens": 10520682,
+          "input_tokens": 10840597,
+          "output_tokens": 133241,
+          "reasoning_tokens": 64682,
+          "total_tokens": 10973838,
+          "usage_events": 64
+        },
+        "tokens": 10973838
+      },
+      "forfeits_count": 0,
+      "mean_placement": 1.875,
+      "wins": 8
+    }
+  },
+  "round": 2,
+  "rules_id": "edh-3a2b5c1faf90d1e54d97f821250d83dd8f8b9d9ee12a8465c5fab22b45efb1a4-a967e738f567e3dd",
+  "win_reasons": {
+    "alternate_win": 19,
+    "empty_library": 2,
+    "forfeit": 1,
+    "life_zero": 1,
+    "poison": 1
+  },
+  "wins": {
+    "claude-code": 1,
+    "codex": 14,
+    "deepseek-dsh": 1,
+    "gemini": 8
+  }
+}

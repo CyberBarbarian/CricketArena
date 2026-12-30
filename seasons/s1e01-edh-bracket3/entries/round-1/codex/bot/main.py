@@ -1,0 +1,914 @@
+"""Mono-black. Resolve Doom's ability with at most one card left in the library."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gzip
+import json
+from itertools import combinations
+import sdk
+
+with gzip.open(Path(__file__).with_name('catalog.gz'), 'rt', encoding='utf8') as data:
+    CATALOG = json.load(data)
+
+DOOM = "Doctor Doom, Unrivaled"
+CONSULT = "Demonic Consultation"
+WITCH = "Divining Witch"
+INVERT = "Inverter of Truth"
+MIRROR = "Mirror of Fate"
+WISH = "Wishclaw Talisman"
+SOL = "Sol Ring"
+VAMP = "Vampiric Tutor"
+TUTOR = "Demonic Tutor"
+SYM = "Scheming Symmetry"
+GREAVES = "Lightning Greaves"
+BOOTS = "Swiftfoot Boots"
+ELIXIR = "Thousand-Year Elixir"
+CITY = "City of Traitors"
+BEACON = "Command Beacon"
+BOG = "Peat Bog"
+HALL = "Hall of the Bandit Lord"
+CAVERN = "Cavern of Souls"
+UNT = "Untaidake, the Cloud Keeper"
+EBON = "Ebon Stronghold"
+VEIN = "Crystal Vein"
+DARK = "Dark Ritual"
+CABAL = "Cabal Ritual"
+BAUBLE = "Wayfarer's Bauble"
+PETAL = "Lotus Petal"
+PET = "Blood Pet"
+JET = "Jet Medallion"
+CHALICE = "Everflowing Chalice"
+AVARICE = "Insatiable Avarice"
+SHRED = "Shred Memory"
+UNMASK = "Unmask"
+FUGUE = "Dread Fugue"
+BARGAIN = "Demonic Bargain"
+GRID = "Defense Grid"
+REANIMATE = "Reanimate"
+IMP = "Imp's Mischief"
+LIFE_LOSS = {VAMP:2, "Cruel Tutor":2, "Thoughtseize":2, "Grim Tutor":3, "Grim Servant":3}
+
+TAPPED = {BOG, HALL, EBON, UNT}
+BLACK = {"Swamp", "Urborg, Tomb of Yawgmoth", CAVERN, BOG, EBON}
+LANDS = BLACK | TAPPED | {CITY, BEACON, VEIN}
+DOUBLE = {CITY, BOG, UNT, EBON, VEIN}
+ROCKS = ("The Soul Stone", "Arcane Signet", JET, "Coldsteel Heart", "Charcoal Diamond",
+         "Star Compass", "Mind Stone", "Thought Vessel", "Liquimetal Torque",
+         "Prismatic Lens", CHALICE, "Fractured Powerstone", "Guardian Idol",
+         "Ornithopter of Paradise", "Leaden Myr", "Manakin")
+RAMP = {SOL, PETAL, PET, BAUBLE, *ROCKS}
+RITUALS = (DARK, CABAL)
+TOP = (VAMP, SYM, "Cruel Tutor", AVARICE)
+RHYSTIC = "Rhystic Tutor"
+TUTORS = (TUTOR, "Grim Tutor", "Beseech the Queen", BARGAIN, "Diabolic Tutor",
+          "Mastermind's Acquisition", "Splinter's Technique", "Beseech the Mirror",
+          "Grim Servant", RHYSTIC)
+FIND = {CONSULT, WITCH, MIRROR, INVERT, WISH, SHRED, *TOP, *TUTORS}
+EQUIP = (GREAVES, BOOTS)
+DISCARD = ("Thoughtseize", "Duress", "Inquisition of Kozilek", FUGUE, UNMASK)
+KILL = ("Deadly Rollick", "Snuff Out", "Dismember", "Go for the Throat")
+HATE = {"Drannith Magistrate", "Phyrexian Revoker", "Opposition Agent", "Linvala, Keeper of Silence",
+        "Lavinia, Azorius Renegade", "Archon of Emeria", "Aven Mindcensor", "Platinum Angel",
+        "Collector Ouphe", "Kambal, Consul of Allocation", "Sire of Insanity", "Grand Abolisher",
+        "Containment Priest", "Grand Arbiter Augustin IV", "Boromir, Warden of the Tower"}
+FAST_LEADERS = {DOOM, "Krenko, Mob Boss", "Magda, Brazen Outlaw", "Winota, Joiner of Forces",
+                "Kinnan, Bonder Prodigy", "Marwyn, the Nurturer", "Light-Paws, Emperor's Voice",
+                "Selvala, Heart of the Wilds", "Zur the Enchanter", "Yuriko, the Tiger's Shadow",
+                "Kaalia of the Vast", "Sisay, Weatherlight Captain", "Jodah, the Unifier",
+                "Zada, Hedron Grinder", "Slicer, Hired Muscle", "Ramses, Assassin Lord"}
+
+
+def flags(name):
+    return CATALOG.get(name, (0, ''))[1]
+
+
+def cost(name):
+    return CATALOG.get(name, (0, ''))[0]
+
+
+def disruption(name, racing=False):
+    f = flags(name)
+    if racing:
+        if name in (CONSULT,WITCH,MIRROR,INVERT,"Ad Nauseam","Thassa's Oracle"):
+            return 150
+        if name in FIND or 't' in f:
+            return 135 - cost(name)
+    if name in HATE or name in ("Pithing Needle", "Cursed Totem", "Stifle", "Tale's End"):
+        return 110
+    if 'k' in f or 'r' in f or 'w' in f:
+        return 100 - 6 * cost(name)
+    if name in (CONSULT, WITCH, SOL, "Ad Nauseam", "Thassa's Oracle"):
+        return 90
+    return 55 * ('t' in f) + 25 * ('d' in f) + 12 * ('m' in f) + cost(name)
+
+
+def reach(n):
+    if n == CONSULT:
+        return 16
+    if n in (TUTOR, WISH, VAMP, INVERT, WITCH):
+        return 12
+    if n in (SYM, "Grim Tutor", "Beseech the Queen", MIRROR):
+        return 9
+    if n in ("Cruel Tutor", AVARICE, SHRED, "Rhystic Tutor"):
+        return 3
+    return 6
+
+
+def quality(cards):
+    """Score small keepable subsets. Reward complementary roles over duplicates."""
+    land = [n for n in cards if n in LANDS]
+    names = set(cards)
+    black = sum(n in BLACK for n in land)
+    sources = len(land)
+    boost = names & (RAMP | DOUBLE | set(RITUALS))
+    find = names & FIND
+    score = 24 * min(2, sources) + 13 * (sources >= 3) + 3 * (sources >= 4)
+    score += 14 * min(2, black) - 12 * (black == 0)
+    score -= 7 * max(0, sum(n in TAPPED for n in land)-1)
+    score += 25 * bool(find) + max(map(reach, find), default=0) + 4 * (len(find)>1)
+    score += 21 * bool(boost) + 4 * (len(boost)>1)
+    score += 11 * bool(names & {SOL, DARK}) + 5 * bool(names & {BOG, CITY})
+    score += 4 * bool(names & {GREAVES, HALL, CAVERN, GRID, REANIMATE})
+    score += 3 * bool(names.intersection(DISCARD)) + 2 * bool(names.intersection(KILL))
+    return score
+
+
+def mulligan(p, names):
+    d = p.decision
+    hand, bottom = d["hand"], d["bottom"]
+    if bottom >= len(hand):
+        return sdk.mulligan(True, hand)
+    cards = [names[i] for i in hand]
+    lands = [n for n in cards if n in LANDS]
+    find = set(cards) & FIND
+    accel = set(cards) & (RAMP | DOUBLE | set(RITUALS))
+    ok = len(lands) >= 2 and bool(BLACK.intersection(lands))
+    if d["taken"] < 2:
+        ok &= bool(find and accel) and (len(lands) >= 3 or bool(set(cards) & {SOL, DARK, BOG, CITY, BAUBLE}) or len(accel)>1)
+        ok &= sum(n in BLACK for n in lands) >= 2 or bool(set(cards) & {"Arcane Signet", "Charcoal Diamond", "The Soul Stone", PETAL, DARK})
+    elif d["taken"] < 4:
+        ok &= bool(find) and (len(lands) >= 3 or bool(accel))
+    if not ok and d["taken"] < 4:
+        return sdk.mulligan(False)
+    keep = max(combinations(hand, len(hand)-bottom), key=lambda ids:quality([names[i] for i in ids]))
+    return sdk.mulligan(True, [i for i in hand if i not in keep])
+
+
+# Public observations persist between requests, never object IDs.
+leaders = {}
+tax = 0
+top_plan = None
+last_search = None
+answer_plan = ()
+hall_turn = None
+
+
+def targets(item):
+    return sdk.action_targets({"choices":item})
+
+
+class Game:
+    def __init__(self, p):
+        global top_plan
+        self.p = p
+        self.me = p.me
+        self.stack = p.view["stack"]
+        self.cards = sdk.card_map(p.view)
+        self.names = {i:c["name"] for i,c in self.cards.items()}
+        self.hand = {c["name"] for c in self.me["hand"] or []}
+        self.board = p.view["battlefield"]
+        self.mine = [c for c in self.board if c["controller"]==p.seat]
+        self.field = {c["name"]:c for c in self.mine}
+        self.doom = self.field.get(DOOM)
+        self.answers = ()
+        self.lib = self.me["libraryCount"]
+        if top_plan and (self.lib != top_plan[0] or top_plan[1] in self.hand):
+            top_plan = None
+        self.grave = [c["name"] for c in self.me["graveyard"]]
+        self.main = p.view["active"]==p.seat and p.view["step"] in ("main1","main2")
+        self.foes = {s["id"]:s for s in p.view["seats"] if s["id"]!=p.seat and not s["lost"]}
+        for i,s in self.foes.items():
+            leaders.setdefault(i,set()).update(c["name"] for c in s["command"])
+        self.land = [c["name"] for c in self.mine if c["name"] in LANDS]
+        self.available = [c["name"] for c in self.mine if not c['tapped'] and c['name'] in (LANDS | RAMP) - {BAUBLE,JET}]
+        self.mana = sum(self.me["manaPool"]) + len(self.available) + sum(n in {CITY,SOL,BOG} for n in self.available)
+        self.needed = 4 + (tax if DOOM not in self.hand else 0) - int(JET in self.field)
+        self.finish = CONSULT in self.hand or WITCH in self.field or MIRROR in self.field
+        self.unblocked = not top_plan and not any(c['controller']!=p.seat and c["name"] in {"Opposition Agent","Aven Mindcensor"} for c in self.board)
+        self.danger = {}
+        for i,s in self.foes.items():
+            colors = ''.join(flags(n) for n in leaders[i])
+            self.danger[i] = (6*('U' in colors)+4*('W' in colors)+2*('B' in colors)
+                              + 5*bool(leaders[i] & FAST_LEADERS) + 0.25*s["handCount"]
+                              + sum(0.5 for c in self.board if c["controller"]==i and not c["tapped"] and 'l' in flags(c["name"])))
+
+    def threat(self,c):
+        n = c["name"]
+        i = c["controller"]
+        score = cost(n) + (c.get("power") or 0) + 3*('d' in flags(n))
+        if n in leaders.get(i,()):
+            score += 10
+        if n in FAST_LEADERS:
+            score += 30
+        if n in HATE:
+            score += 60
+        if n == DOOM:
+            score += 40
+        return score
+
+    def choose_land(self):
+        plays = self.p.actions("playLand")
+        if not plays:
+            return
+        # Float both mana before sacrificing City, or hold the land if it won't help.
+        if CITY in self.available:
+            if self.mana >= self.needed and not self.doom or self.mana >= 5 and self.doom:
+                return
+            tap = next((a for a in self.p.actions("activateMana") if self.names.get(a["source"])==CITY),None)
+            if tap:
+                return tap
+            if self.mana >= 4:
+                return
+        black = sum(n in BLACK for n in self.land)
+        def rating(a):
+            n = self.names[a["card"]]
+            if n in TAPPED:
+                if self.land:
+                    return 1 if n==BOG else 0
+                if SOL in self.hand or (DARK in self.hand and PETAL in self.hand):
+                    return 3
+                return {BOG:15,HALL:14,UNT:12,EBON:11}[n]
+            if n==CITY:
+                return 13 if black>=2 and self.mana<self.needed-1 else 4
+            if n==CAVERN:
+                return 10 if black else 6
+            if n in BLACK:
+                return 9
+            return 8 if n==VEIN else 5
+        return max(plays,key=rating)
+
+    def removal(self, minimum, responding_to=None):
+        best = None
+        for a,n in self.spells:
+            if n not in KILL:
+                continue
+            for t in sdk.action_targets(a):
+                c = self.cards.get(t.get("object"))
+                if not c or c["controller"] not in self.foes or sdk.has_keyword(c,"Ward"):
+                    continue
+                if responding_to is not None and c["id"] not in responding_to:
+                    continue
+                if n=="Dismember" and (c.get("toughness") or 0)-c.get("damage",0)>5:
+                    continue
+                if n in ("Snuff Out","Go for the Throat") and sdk.has_keyword(c,"indestructible"):
+                    continue
+                choices = a["choices"]
+                free = choices.get("alt") is not None
+                threat = self.threat(c)
+                if threat < minimum and not (responding_to is None and free and threat>=12):
+                    continue
+                score = (threat,free,choices.get("phyrexianLife") or 0, n=="Deadly Rollick")
+                if not best or score>best[0]:
+                    best = (score,a)
+        return best and best[1]
+
+    def pitch_value(self, action):
+        # Only use a free Unmask when the offered cost identifies exactly
+        # one expendable card in hand. Never guess an opaque cost index.
+        pick = action["choices"].get("costPicks")
+        while isinstance(pick,list) and len(pick)==1:
+            pick = pick[0]
+        if isinstance(pick,dict):
+            pick = pick.get("object",pick.get("cards",pick.get("exile")))
+            if isinstance(pick,list) and len(pick)==1: pick = pick[0]
+        hand = {c["id"]:c["name"] for c in self.me["hand"]}
+        if type(pick)!=int or pick not in hand or pick==action["card"]:
+            return
+        if WITCH in self.field and len(hand)<=2: return
+        name = hand[pick]
+        if name in DISCARD: return 3
+        if name in KILL and len(self.hand.intersection(KILL))>1: return 2
+        if name in (*TUTORS,*TOP,SHRED) and (
+                self.finish or self.hand.intersection({TUTOR,WISH,VAMP})-{name}):
+            return 1
+
+    def disruption(self, budget=None, reserve_life=None):
+        engines = {c["controller"] for c in self.board if c["name"] in FAST_LEADERS}
+        doom = {c["controller"] for c in self.board if c["name"]==DOOM}
+        choices = []
+        for a,n in self.spells:
+            if n not in DISCARD: continue
+            alt = a["choices"].get("alt") is not None
+            free = n==UNMASK and alt
+            mana = 0 if free else 4 if n==UNMASK else 3 if n==FUGUE and alt else 1
+            if budget is not None and mana>budget: continue
+            if reserve_life is not None and (free or self.me["life"]<=LIFE_LOSS.get(n,0)+reserve_life):
+                continue
+            pitch = self.pitch_value(a) if free else 0
+            if pitch is None: continue
+            for t in sdk.action_targets(a):
+                i = t.get("player")
+                if i not in self.foes or not self.foes[i]["handCount"]: continue
+                score = (i in doom,i in engines,self.danger[i],free,pitch,n!=FUGUE or alt,-mana)
+                choices.append((score,a))
+        if choices:
+            return max(choices,key=lambda t:t[0])[1]
+
+    def resources(self, renewable=False):
+        # Count only available mana actions. Cavern's colored mana is restricted
+        # and newly cast mana creatures can appear untapped but unable to tap.
+        sources = {a["source"] for a in self.p.actions("activateMana")}
+        names = [self.names.get(i) for i in sources]
+        if renewable:
+            names = [n for n in names if n not in (PETAL,PET)]
+        pool = self.me["manaPool"]
+        unrestricted = (BLACK - {CAVERN}) | {PET,PETAL,"Arcane Signet","Charcoal Diamond",
+                        "Coldsteel Heart","Star Compass","The Soul Stone","Leaden Myr","Ornithopter of Paradise"}
+        available = sum(pool) + sum(1+(n in (SOL,CITY,BOG)) for n in names if n!=UNT)
+        colored = pool[2] + sum(1+(n==BOG) for n in names if n in unrestricted)
+        return available,colored
+
+    def spare_black(self, total, black):
+        available,colored = self.resources()
+        return available>total and colored>black
+
+    def search_cost(self, a):
+        if a["kind"]=="activate":
+            return (3,2) if self.names.get(a["source"])==SHRED else (1,0)
+        n = self.names[a["card"]]
+        if n=="Beseech the Queen": return 3,3
+        if n==AVARICE:
+            both = a["choices"].get("modes")==[0,1]
+            return (5 if both else 3)-int(JET in self.field),3 if both else 1
+        black = {"Grim Tutor":2,"Diabolic Tutor":2,"Mastermind's Acquisition":2,
+                 "Beseech the Mirror":3}.get(n,1)
+        return max(black,cost(n)-int(JET in self.field)),black
+
+    def protect_search(self, a, finish=False):
+        if not self.hand.intersection(DISCARD): return a
+        n = self.names.get(a.get("card",a.get("source")))
+        total,black = self.search_cost(a)
+        if finish:
+            total += 1 + (n==WISH and a["kind"]=="cast")
+            black += 1
+        available,colored = self.resources(renewable=not finish)
+        if available>total and colored>black:
+            both = n==AVARICE and a["choices"].get("modes")==[0,1]
+            if both and self.lib<=3: return a
+            loss = 3 if both else LIFE_LOSS.get(n,0)
+            return self.disruption(1,reserve_life=loss) or a
+        return a
+
+    def mana_boost(self, target, legendary=False):
+        have = self.mana + int(legendary and UNT in self.available)
+        if have>=target:
+            return
+        boosts = {DARK:2,CABAL:1}
+        candidates = [(n,boosts[n]) for n in RITUALS if n in self.cast and boosts[n]>0]
+        if have + sum(x for n,x in candidates)>=target and candidates:
+            return self.cast[candidates[0][0]]
+        if have+1==target:
+            for a in self.p.actions("activateMana"):
+                if self.names.get(a["source"]) in (EBON,VEIN) and a.get("index")==1:
+                    return a
+
+    def tutor_spell(self, sequence):
+        if not self.unblocked:
+            return
+        for n in sequence:
+            if n == SHRED:
+                if SHRED in self.act:
+                    return self.act[n]
+            elif n == SYM:
+                valid = [a for a,k in self.spells if k==SYM and {'player':self.p.seat} in sdk.action_targets(a)]
+                if valid:
+                    active = {c["controller"] for c in self.board if c["name"] in FAST_LEADERS}
+                    def gift(a):
+                        rivals = [t["player"] for t in sdk.action_targets(a) if t.get("player") in self.foes]
+                        return sum(40*(i in active)+25*(DOOM in leaders[i])+15*bool(leaders[i]&FAST_LEADERS)
+                                   +self.danger[i] for i in rivals)
+                    return min(valid,key=gift)
+            elif n in self.cast:
+                if n==AVARICE:
+                    if self.me["life"]>3 and self.lib>3:
+                        both = next((a for a,k in self.spells if k==AVARICE and a["choices"].get("modes")==[0,1] and {"player":self.p.seat} in sdk.action_targets(a)),None)
+                        if both: return both
+                    if self.cast[n]["choices"].get("modes")!=[0]: continue
+                if n=="Mastermind's Acquisition" and self.cast[n]["choices"].get("modes")!=[0]:
+                    continue
+                if n==WISH and WISH in self.act:
+                    return self.act[n]
+                return self.cast[n]
+
+    def defend(self):
+        rivals = [c for c in self.board if c["controller"] in self.foes and c["name"]==DOOM
+                  and not any(sdk.has_keyword(c,k) for k in ("Ward","Hexproof","Shroud","Protection"))]
+        if not rivals: return
+        ready = DOOM in self.act
+        if not self.doom and DOOM in self.cast:
+            # Preparing mana gives priority back before casting. Hall may already be tapped.
+            hall = (HALL in self.available and self.me["life"]>3 or
+                    hall_turn==self.p.view["turn"] and self.me["manaPool"][5])
+            if (hall or self.field.keys() & {GREAVES,ELIXIR} or "Deadly Rollick" in self.hand
+                    or any(c["name"] in {"Mass Hysteria","Concordant Crossroads"} for c in self.board)):
+                return
+        if not ready and self.finish and (self.field.keys() & {GREAVES,ELIXIR} or HALL in self.available):
+            return
+        if ready and (MIRROR in self.cast or INVERT in self.cast and len(self.grave)<=1):
+            return
+        total,black = self.resources()
+        searches = []
+        if self.unblocked:
+            if WISH in self.act:
+                if ready and (self.spare_black(1,0) or self.mana_boost(2)): return
+                searches.append(self.act[WISH])
+            for n in (*TUTORS[:-1],WISH,AVARICE,VAMP,"Cruel Tutor",SYM,RHYSTIC):
+                a = self.tutor_spell((n,))
+                if not a: continue
+                mana,pips = self.search_cost(a)
+                if ready and (n not in TOP or n==AVARICE and pips==3):
+                    need = mana+1+(n==WISH)
+                    if (total>=need and black>pips) or self.mana_boost(need):
+                        return
+                searches.append(a)
+        if ready and SHRED in self.act and total>=6 and black>=4: return
+        kill = self.removal(0,{c["id"] for c in rivals})
+        if kill: return kill
+        if top_plan and top_plan[1] in KILL and ready and self.me["life"]>1:
+            return self.act[DOOM]
+        if DOOM in self.grave and REANIMATE not in self.hand: return
+        spent = self.hand | set(self.grave) | {c["name"] for c in self.me["exile"]}
+        for a in searches:
+            n = self.names.get(a.get("card",a.get("source")))
+            mana,pips = self.search_cost(a)
+            draw = n in TOP and not (n==AVARICE and pips==3)
+            if draw and not ready: continue
+            life = self.me["life"]-LIFE_LOSS.get(n,0)-int(draw)-(3 if n==AVARICE and not draw else 0)
+            if life<=0: continue
+            left = total-mana-(n==WISH and a["kind"]=="cast")
+            if left<0: continue
+            answers = []
+            if self.doom: answers.append("Deadly Rollick")
+            if left>=1-int(JET in self.field) and life>4 and any((c.get("toughness") or 0)<=5 for c in rivals):
+                answers.append("Dismember")
+            if left>=2-int(JET in self.field) and black>pips: answers.append("Go for the Throat")
+            if left>=4-int(JET in self.field) and black>pips: answers.append("Deadly Rollick")
+            self.answers = tuple(k for k in answers if k not in spent)
+            if self.answers: return a
+
+    def prepare_mana(self, action):
+        """Spend colorless sources first so a search leaves black for Consultation."""
+        if not action or action["kind"]!="cast" or self.stack:
+            return action
+        name = self.names.get(action["card"])
+        if name in DISCARD and action["choices"].get("alt") is None and not self.me["manaPool"][2]:
+            # Avoid sacrificing single-use black sources to automatic payment.
+            for a in self.p.actions("activateMana"):
+                if self.names.get(a["source"]) in BLACK-{CAVERN,BOG} and a.get("color") in (None,"B") and a.get("index")==0:
+                    return a
+        if name==DOOM:
+            for a in self.p.actions("activateMana"):
+                n = self.names.get(a["source"])
+                if n==CAVERN and a.get("color")=="B":
+                    return a
+                if n==HALL and self.me["life"]>3 and not sum(self.me["manaPool"]):
+                    return a
+        if name in (*TUTORS, WISH, AVARICE, GRID, DOOM, *EQUIP):
+            if name=="Beseech the Queen":
+                return action
+            generic = {DOOM:2+(tax if DOOM not in self.hand else 0), WISH:1, AVARICE:2, GRID:2,
+                       BARGAIN:2,RHYSTIC:2,
+                       "Diabolic Tutor":2,"Mastermind's Acquisition":2,"Splinter's Technique":3,
+                       "Grim Servant":3,GREAVES:2,BOOTS:2}.get(name,1)
+            if JET in self.field and name not in (GRID,*EQUIP):
+                generic -= 1
+            if generic>self.me["manaPool"][5]:
+                for a in self.p.actions("activateMana"):
+                    n = self.names.get(a["source"])
+                    if n in {SOL,CITY,VEIN,BEACON,"Manakin","Mind Stone","Thought Vessel","Liquimetal Torque",
+                             "Prismatic Lens",CHALICE,"Fractured Powerstone","Guardian Idol",CAVERN,HALL} and a.get("index")==0:
+                        if n==HALL and (self.me["life"]<=7 or name==DOOM): continue
+                        if n==CAVERN and a.get("color") not in (None,"C"): continue
+                        return a
+        return action
+
+    def survivable(self, action, name):
+        # Evaluate the actual payment alternative. Paying mana for the same
+        # removal spell can remain legal and safe at low life.
+        choices = action["choices"]
+        loss = LIFE_LOSS.get(name,0) + (choices.get("phyrexianLife") or 0)
+        if name=="Snuff Out" and choices.get("alt") is not None:
+            loss += 4
+        if name in (REANIMATE,IMP):
+            loss += max((cost(self.names.get(t.get("object"))) for t in sdk.action_targets(action)),default=0)
+        return loss<self.me["life"]
+
+    def priority(self):
+        p = self.p
+        self.spells = [(a,self.names.get(a['card'])) for a in p.actions('cast')]
+        self.spells = [(a,n) for a,n in self.spells if self.survivable(a,n)]
+        cast = self.cast = {n:a for a,n in reversed(self.spells)}
+        act = self.act = {self.names.get(a['source']):a for a in p.actions("activate")}
+        # A spell may be paid for in several ways. Restrict the choices here to
+        # complete, engine-offered actions, including the selected additional costs.
+        cast.pop(CHALICE,None)
+        for a,n in self.spells:
+            ch = a["choices"]
+            if n==CHALICE and ch.get("times")==1:
+                cast[n]=a
+            if n in ("Mastermind's Acquisition",AVARICE) and ch.get("modes")==[0]:
+                cast[n]=a
+        empty = cast.get(CONSULT) or act.get(MIRROR) or act.get(WITCH)
+        if self.lib<=1 and DOOM in act:
+            return act[DOOM]
+        if self.stack:
+            top = self.stack[-1]
+            if top["controller"] == p.seat:
+                if top["source"]["name"]==DOOM and not top["isSpell"] and self.lib>1:
+                    return empty
+                return
+            # With a winning activation available, respond even to removal.
+            if empty and DOOM in act:
+                return act[DOOM]
+            ids = [t.get("object") for t in targets(top)]
+            if self.doom and self.doom["id"] in ids and DOOM in act and self.me["life"]>1:
+                return act[DOOM]
+            aimed = any(self.names.get(i) in {DOOM, CONSULT, WITCH, MIRROR, INVERT} and
+                        self.cards[i].get("controller")==p.seat for i in ids)
+            if aimed and top["isSpell"]:
+                return next((a for a,n in self.spells if n==IMP and {"object":top["source"]["id"]} in sdk.action_targets(a)),None)
+            if top["source"]["name"] in (*EQUIP,"Lavaspur Boots","Whispersilk Cloak","Champion's Helm","Mithril Coat",
+                                         "Tyvar's Stand","Tamiyo's Safekeeping","Snakeskin Veil","Blacksmith's Skill"):
+                protected = {i for i in ids if self.cards.get(i,{}).get("controller")==top["controller"]}
+                if protected:
+                    return self.removal(24,protected)
+            return
+        if empty and DOOM in act:
+            return act[DOOM]
+        if not self.main:
+            if not self.doom and self.p.view["active"]!=p.seat and self.p.view["step"]=="end" and VAMP in cast and self.unblocked and not self.finish:
+                return cast[VAMP]
+            if p.view["active"]!=p.seat:
+                return self.removal(24)
+            return
+        land = self.choose_land()
+        if land:
+            return land
+        if SOL in cast:
+            return cast[SOL]
+        if PETAL in cast:
+            return cast[PETAL]
+        if (not self.unblocked and not top_plan) or any(c["name"] in HATE and c["controller"] in self.foes for c in self.board):
+            a = self.removal(60)
+            if a:
+                return a
+        if not self.doom and DOOM in self.grave:
+            for a,n in self.spells:
+                if n==REANIMATE and any(self.names.get(t.get("object"))==DOOM and self.cards[t["object"]]["owner"]==p.seat for t in sdk.action_targets(a)):
+                    return a
+        defense = self.defend()
+        if defense: return defense
+        rock = next((cast[n] for n in ROCKS if n in cast),None)
+        if not self.doom:
+            if tax and BEACON in act and DOOM not in self.hand and DOOM not in self.grave:
+                return act[BEACON]
+            if DOOM in cast:
+                haste = self.field.keys() & {GREAVES,ELIXIR} or HALL in self.available
+                reserve = int(bool(haste and CONSULT in self.hand))
+                if self.hand.intersection(DISCARD):
+                    a = self.disruption(int(self.spare_black(self.needed+reserve,2+reserve)))
+                    if a: return a
+                if self.mana>=self.needed+2 and GREAVES in cast:
+                    return cast[GREAVES]
+                return cast[DOOM]
+            boost = self.mana_boost(self.needed,True)
+            if boost:
+                return boost
+            if tax and "Deadly Rollick" in cast and self.mana<self.needed:
+                urgent = self.removal(40)
+                if urgent: return urgent
+            if self.mana<self.needed-1 or len(self.land)<3 and not self.hand.intersection(LANDS):
+                if rock: return rock
+                if not top_plan and BAUBLE in act: return act[BAUBLE]
+                if PET in cast: return cast[PET]
+            if DOOM in self.grave and REANIMATE not in self.hand:
+                if WISH in act and self.unblocked: return act[WISH]
+                recover = self.tutor_spell((*TUTORS[:-1],WISH,*TOP,SHRED,RHYSTIC))
+                if recover: return recover
+            if not self.finish and WITCH in cast:
+                return cast[WITCH]
+            if (self.finish or self.hand.intersection({MIRROR,INVERT}) or WISH in self.field) and (not tax or len(self.land)+1>=self.needed):
+                for n in (GREAVES,GRID,BOOTS,ELIXIR):
+                    if n in cast: return cast[n]
+            if not self.finish or tax or len(self.land)<3:
+                early = self.tutor_spell((VAMP,SYM,WISH,*TUTORS,"Cruel Tutor",AVARICE,SHRED))
+                if early: return self.protect_search(early)
+            if WISH in act and tax and self.unblocked:
+                return act[WISH]
+        else:
+            if DOOM in act:
+                if GRID in cast and max(self.danger.values(),default=0)>=6:
+                    needed = [cost(n)+1-int(JET in self.field) for n in TUTORS if n in cast]
+                    if MIRROR in cast: needed.append(5)
+                    if INVERT in cast and len(self.grave)<=1: needed.append(4)
+                    if WISH in act: needed.append(2)
+                    if needed and self.mana>=2+min(needed):
+                        return cast[GRID]
+                if INVERT in cast and len(self.grave)<=1:
+                    return cast[INVERT]
+                if MIRROR in cast:
+                    return cast[MIRROR]
+                if WISH in act and self.unblocked:
+                    return self.protect_search(act[WISH],True)
+                # Reserve one black mana for Consultation after the search.
+                if not self.finish:
+                    for n in (TUTOR, WISH, *TUTORS[1:], MIRROR, INVERT):
+                        if n not in self.hand or n==INVERT and len(self.grave)>1:
+                            continue
+                        need = {WISH:4, "Beseech the Queen":4, MIRROR:5, INVERT:4}.get(n,cost(n)+1)
+                        boost = self.mana_boost(need)
+                        if boost: return boost
+                        break
+                    a = self.tutor_spell((TUTOR,WISH,*TUTORS[1:]))
+                    if a: return self.protect_search(a,True)
+                    if AVARICE in cast and self.spare_black(5-int(JET in self.field),3):
+                        a = self.tutor_spell((AVARICE,))
+                        if a and a["choices"].get("modes")==[0,1]: return self.protect_search(a,True)
+            if not self.doom["tapped"] or GREAVES in self.field:
+                for a in p.actions("activate"):
+                    src = self.field.get(self.names.get(a["source"]),{})
+                    if src.get("name") in EQUIP and src.get("attachedTo")!=self.doom["id"] and {"object":self.doom["id"]} in sdk.action_targets(a):
+                        if not sdk.has_keyword(self.doom,"haste") or src.get("name")==GREAVES:
+                            return a
+            if self.doom["tapped"]:
+                for a in p.actions("activate"):
+                    if self.names.get(a["source"])==ELIXIR and {"object":self.doom["id"]} in sdk.action_targets(a):
+                        return a
+            if self.finish and DOOM not in act:
+                for n in (GREAVES,BOOTS,ELIXIR,GRID):
+                    if n in cast: return cast[n]
+                if IMP in self.hand and self.mana>=2: return
+            if not self.finish:
+                if WISH in act and self.unblocked: return act[WISH]
+                for n in (WITCH,MIRROR):
+                    if n in cast: return cast[n]
+                a = self.tutor_spell((TUTOR,WISH,*TUTORS[1:],SHRED,AVARICE,VAMP,SYM,"Cruel Tutor"))
+                if a: return a
+            if DOOM in act and self.me["life"]>1:
+                return act[DOOM]
+        if WITCH in self.field and len(self.me["hand"])==1 and self.doom:
+            return
+        if GRID in cast: return cast[GRID]
+        budget = None
+        if not self.doom and self.hand.intersection(DISCARD) and self.field.keys() & {PETAL,PET}:
+            total,black = self.resources(renewable=True)
+            budget = int(bool(black and total))
+        a = self.disruption(budget)
+        if a: return a
+        if not top_plan and BAUBLE in act: return act[BAUBLE]
+        if rock: return rock
+        for n in (PET,BAUBLE,GREAVES,BOOTS,ELIXIR):
+            if n in cast: return cast[n]
+        if "Mind Stone" in act and self.mana>=5 and not self.finish:
+            return act["Mind Stone"]
+        return self.removal(15)
+
+    def search(self, options):
+        global top_plan
+        by_name = {self.names.get(i):k for k,i in enumerate(options)}
+        choices = []
+        if last_search == SHRED and CONSULT not in self.grave and not any(c["name"]==CONSULT for c in self.me["exile"]):
+            choices.append(TUTOR)
+        if DOOM in self.grave and REANIMATE not in self.hand:
+            choices.append(REANIMATE)
+        if any(c["name"]==DOOM and c["controller"] in self.foes for c in self.board):
+            choices.extend(answer_plan)
+        backup = self.hand & (FIND - {SHRED, WITCH}) or WISH in self.field
+        if not self.doom and (self.finish or backup) and DOOM not in self.grave:
+            if tax or (len(self.land)<3 and not self.field.keys() & RAMP):
+                choices += [SOL,DARK,CITY]
+            if self.finish:
+                choices += [GREAVES, CAVERN, GRID, DARK]
+        if not self.finish:
+            choices.append(CONSULT)
+            if self.doom:
+                if len(self.grave)<=1:
+                    choices.append(INVERT)
+                choices += [MIRROR,WITCH,TUTOR]
+            else:
+                choices += [TUTOR,WITCH,MIRROR,INVERT]
+        choices += [DARK,SOL,TUTOR,GREAVES,WITCH,VAMP,BOG,CITY,"Swamp"]
+        for name in choices:
+            if name in by_name:
+                if last_search in TOP:
+                    top_plan = (self.lib,name)
+                return by_name[name]
+        return 0
+
+    def keep_value(self,n):
+        if n==DOOM: return 150
+        if n in FIND: return 80+reach(n)
+        if n in (REANIMATE,GREAVES,IMP,DARK,SOL): return 70
+        if n in LANDS: return 5 if len(self.land)>=4 else 58
+        if n in RAMP: return 10 if len(self.land)>=4 else 50
+        return 35
+
+    def pick(self):
+        p = self.p
+        opts = p.options
+        d = p.decision
+        count = d["min"]
+        order = list(range(len(opts)))
+        if not order: return p.pick([])
+        if p.kind=="pickCards":
+            hand_ids = {c["id"] for c in self.me["hand"]}
+            if p.purpose=="search" and not hand_ids.intersection(opts):
+                first = self.search(opts)
+                order.remove(first)
+                order.insert(0,first)
+                count = min(d["max"],max(1,count))
+            elif any(self.cards.get(i,{}).get('owner') in self.foes for i in opts) and not hand_ids.intersection(opts):
+                engines = {c["controller"] for c in self.board if c["name"] in FAST_LEADERS}
+                order.sort(key=lambda i:-disruption(self.names.get(opts[i]),self.cards.get(opts[i],{}).get("owner") in engines))
+            else:
+                order.sort(key=lambda i:self.keep_value(self.names.get(opts[i])))
+                if p.purpose in ("scry","surveil"):
+                    count = max(count,min(d["max"],sum(self.keep_value(self.names.get(i))<35 for i in opts)))
+        elif p.kind=="pickOptions":
+            grave = DOOM in self.grave
+            # Only decline the command zone with an actual route back from the graveyard.
+            can_tutor = (any(self.me["life"]>4+LIFE_LOSS.get(n,0) for n in self.hand.intersection(TUTORS[:-1]))
+                         or WISH in self.field) and self.unblocked
+            extra = self.finish or len(self.hand & FIND)>=2
+            stay = (p.purpose=="commandZone" and grave and self.me["life"]>4 and
+                    (REANIMATE in self.hand or (REANIMATE not in self.grave and
+                     can_tutor and extra and not any(c["name"]==REANIMATE for c in self.me["exile"]))))
+            def preference(i):
+                o = opts[i]
+                k,v = o.get("kind"),o.get("value")
+                if k=="destination" and isinstance(v,dict) and v.get("zone")=="command": return -20 if stay else 20
+                if k=="player": return -self.danger.get(v,0)
+                if v in ("B","Human"): return 10
+                if k=="yes":
+                    if p.purpose=="payCost" and self.names.get(d.get("source")) in ("Mystic Remora","Rhystic Study","Smothering Tithe","Esper Sentinel","Wandering Archaic"):
+                        return -10
+                    return -10 if stay else 5
+                if k=="no": return 0
+                return 1
+            order.sort(key=preference,reverse=True)
+        else:
+            def priority(i):
+                t = opts[i]
+                c = self.cards.get(t.get('object'))
+                if c:
+                    if c["name"]==IMP: return 200
+                    if c["controller"]==p.seat: return -100
+                    return self.threat(c)
+                return self.danger.get(t.get("player"),-10)
+            order.sort(key=priority,reverse=True)
+        return p.pick(order[:count])
+
+    def attack(self):
+        # There is no required-attacker list. Cover every free attacker once,
+        # including tokens and creatures given to us for the turn.
+        options = {}
+        for a,t in self.p.attacks or ():
+            options.setdefault(a, []).append(t)
+        limit = len(options)
+        room = dict.fromkeys(self.foes, limit)
+        risk = dict.fromkeys(self.foes, 0)
+        goaders = set()
+        for c in self.board:
+            i,n = c["controller"],c["name"]
+            if n in ("Silent Arbiter","Dueling Grounds"):
+                limit = min(limit,1)
+            elif n=="Caverns of Despair":
+                limit = min(limit,2)
+            if i not in room: continue
+            if n in ("Propaganda","Ghostly Prison","Sphere of Safety","Windborn Muse",
+                     "Norn's Annex","Archon of Absolution","Baird, Steward of Argive",
+                     "Koskun Falls","Collective Restraint","Elephant Grass") or (
+                    n=="Archangel of Tithes" and not c["tapped"]):
+                room[i] = 0
+            if n=="Crawlspace": room[i] = min(room[i],2)
+            if n=="Judoon Enforcers" or (n=="Mirri, Weatherlight Duelist" and c["tapped"]):
+                room[i] = min(room[i],1)
+            if n in ("Marisi, Breaker of the Coil","Komainu Battle Armor","Geode Rager",
+                     "Agitator Ant","Baeloth Barrityl, Entertainer","Bloodthirsty Blade",
+                     "Karazikar, the Eye Tyrant","Bothersome Quasit") or n.startswith("Vow of "):
+                goaders.add(i)
+            if not c["tapped"] and c.get("power") is not None:
+                risk[i] += max(1,c["power"]) + 10*sdk.has_keyword(c,"deathtouch")
+        pairs = []
+        def priority(a):
+            c = self.cards.get(a,{})
+            return (c.get("owner")==self.p.seat, len(options[a]), c.get("name") in (DOOM,WITCH))
+        for a in sorted(options,key=priority):
+            if len(pairs)>=limit: break
+            owner = self.cards.get(a,{}).get("owner")
+            players = [t for t in options[a] if room.get(t.get("player"),0)]
+            if players:
+                def score(t):
+                    i = t["player"]
+                    return (i==owner, i in goaders, risk[i], self.foes[i]["life"])
+                target = min(players,key=score)
+                room[target["player"]] -= 1
+            else:
+                target = next((t for t in options[a] if "object" in t and
+                               room.get(self.cards.get(t["object"],{}).get("controller"),0)),None)
+                if not target: continue
+            pairs.append((a,target))
+        return sdk.attack(pairs)
+
+    def block(self):
+        p = self.p
+        pairs = []
+        used = set()
+        attackers = [self.cards[i] for i in p.decision["attackers"] if i in self.cards]
+        board = {c["name"] for c in self.board}
+        limit = len(p.blocks or ())
+        if board & {"Silent Arbiter","Dueling Grounds"} or any(c["name"]=="Mirri, Weatherlight Duelist" for c in attackers):
+            limit = 1
+        elif "Caverns of Despair" in board:
+            limit = 2
+        force_all = bool(board & {"Grand Melee","Invasion Plans"})
+        lure = {c["id"] for c in attackers if c["name"] in {
+            "Taunting Elf","Shinen of Life's Roar","Ochran Assassin","Golgari Decoy",
+            "Prized Unicorn","Elvish Bard","Nath's Elite","Nessian Boar","Noble Quarry",
+            "Treeshaker Chimera","Breaker of Armies"}}
+        lure.update(c.get("attachedTo") for c in self.board if c["name"] in {
+            "Lure","Nemesis Mask","Noble Quarry","Tempting Licid","Indrik Umbra"})
+        # Fulfil visible requirements before voluntary blocks. Assign a whole
+        # group at once so a lone blocker never gets committed to menace.
+        choices = {}
+        for b,a in p.blocks or ():
+            if b in self.cards:
+                choices.setdefault(a,[]).append(b)
+        forced = [c for c in attackers if force_all or c["id"] in lure]
+        def order(c):
+            commander = c["name"] in leaders.get(c.get("owner"),()) and (c.get("power") or 0)>=5
+            return (c["id"] not in lure, not commander, not sdk.has_keyword(c,"menace"),
+                    sdk.has_keyword(c,"deathtouch"), c.get("power") or 0)
+        covered = set()
+        for c in sorted(forced,key=order):
+            a = c["id"]
+            group = [b for b in choices.get(a,()) if b not in used][:limit-len(pairs)]
+            if len(group)<1+sdk.has_keyword(c,"menace"): continue
+            pairs.extend((b,a) for b in group)
+            used.update(group)
+            covered.add(a)
+        attackers = [c for c in attackers if c["id"] not in covered]
+        incoming = sum(max(c.get("power") or 0,0)*(1+sdk.has_keyword(c,"double strike")) for c in attackers)
+        for c in sorted(attackers,key=lambda c:-(c.get("power") or 0)):
+            if len(pairs)>=limit: break
+            if sdk.has_keyword(c,"menace"): continue
+            power = (c.get("power") or 0)*(1+sdk.has_keyword(c,"double strike"))
+            a = c["id"]
+            for b in choices.get(a,()):
+                if b in used: continue
+                blocker = self.cards[b]
+                safe = (blocker.get("toughness") or 0)-blocker.get("damage",0)>power and not sdk.has_keyword(c,"deathtouch")
+                if safe or (incoming>=self.me["life"]-3 and (blocker["name"]!=DOOM or incoming>=self.me["life"])):
+                    pairs.append((b,a))
+                    used.add(b)
+                    if not sdk.has_keyword(c,"trample"):
+                        incoming -= power
+                    break
+        return sdk.block(pairs)
+
+
+def decide(p):
+    global tax, last_search, answer_plan, hall_turn
+    d = p.decision
+    if p.kind=="priority" and len(p.options)==1 and p.options[0]["kind"]=="pass":
+        return p.options[0]
+    g = Game(p)
+    if p.kind=="mulligan":
+        return mulligan(p,g.names)
+    if p.kind=="priority":
+        a = g.prepare_mana(g.priority())
+        if a and a["kind"]=="activateMana" and g.names.get(a["source"])==HALL:
+            hall_turn = p.view["turn"]
+        if a and a["kind"] in ("cast","activate"):
+            hall_turn = None
+            last_search = g.names.get(a.get("card",a.get("source")))
+            answer_plan = g.answers
+        if a and a["kind"]=="cast" and any(c["id"]==a["card"] and c["name"]==DOOM for c in p.me["command"]):
+            tax+=2
+        return a or {"kind":"pass"}
+    if p.kind in ("pickCards","pickOptions","pickTargets"):
+        return g.pick()
+    if p.kind=="declareBlockers": return g.block()
+    if p.kind=="declareAttackers": return g.attack()
+    if p.kind=="pickNumber": return sdk.number(d["min"])
+    if p.kind=="arrange": return sdk.arrange([d["cards"]]+[[] for _ in d["piles"][1:]])
+    if p.kind=="allocate": return sdk.allocate(d["suggested"])
+    if p.kind=="nameCard":
+        # A real nonland creature absent from our mono-black library.
+        return sdk.name_card("Llanowar Elves")
+    raise ValueError(p.kind)
+
+
+if __name__=="__main__":
+    sdk.run(decide)

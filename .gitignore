@@ -1,9 +1,13 @@
 /.cache/
 /engine/target/
 /.arena/
+/video_studio/
+/.agents/
+/.remotion/
 __pycache__/
 *.py[cod]
 .venv/
 *.sqlite*
 .env
 *.env
+

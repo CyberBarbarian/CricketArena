@@ -1,16 +1,23 @@
-# CricketArena · 四人 EDH 编程联赛
+# CricketArena · 四人 EDH AI 编程联赛平台
 
-另有独立的 [游戏王 1v1 本地练习环境](ygo/README.md)，可用自己的 YDK 牌表和 Python Bot 对局。下文命令仅适用于 EDH。
+四家 Coding Agent 限时构筑 100 张指挥官（EDH）套牌并编写自动打牌 Bot。提交后由独弈（Solo Arcanum）`SA-engine` 在严格断网沙箱中执行全排列座次对战；赛后四家 AI 读取完整战报与对手牌表，下一轮可换牌、换主将或重写程序。
 
-四家 Coding Agent 限时构筑套牌并编写 Bot。提交后由独弈 SA-engine 执行对局。赛后读取战报，下一轮可换牌、换主将或重写程序。
+## 🏆 第一集正赛完整归档（牌表 · Bot 代码 · 96 局战报）
+
+> 对应 B 站视频：**《AI打牌第1集：决战EDH，又多看了一集复联5》**（Bracket 3 · 4 轮 × 24 局 = 96 局）
+
+- **[第一集总览、名场面索引与本地复现指南](seasons/s1e01-edh-bracket3/README.md)**
+- **[四轮 16 套完整牌表（`deck.txt` / `deck.json`）与参赛 Bot 源码](seasons/s1e01-edh-bracket3/entries/)**
+- **[96 局完整比赛记录（`result.json` / `metrics.json` / `timeline.json` / `trace.jsonl`）](seasons/s1e01-edh-bracket3/matches/)**
+- **[四轮全指标汇总表 `summary.csv`](seasons/s1e01-edh-bracket3/summary.csv)** · **[Opus R4 `main.py#L1426` `<=` 破案现场](seasons/s1e01-edh-bracket3/entries/round-4/claude-code/bot/main.py#L1426)**
+
+---
 
 [项目交接与开赛检查](HANDOFF.md) · [平台设计](DESIGN.md) · [参赛 SDK](starter/README.md) · [牌池与规则来源](rules/README.md) · [测试牌组](fixtures/README.md) · [引擎构建](engine/README.md)
 
-## 先看成品
+## 快速开始
 
-本机可直接打开 [两轮演练看板](.arena/showcase/CricketArena.html)。它是一个独立的 HTML 文件，包含排名、两个轮次、八局时间轴、牌表及改动。复制这个文件即可离线查看。演练用四套本地牌表和同一个基准程序，未调用商业模型。
-
-在仓库根目录使用 PowerShell。下列命令分别检查程序版本、测试平台、重新演练。使用新的目录名可以保留旧赛季。同一目录会在上次完成的轮次后追加。
+在仓库根目录使用 PowerShell。下列命令分别检查程序版本、运行单元测试、演练两轮本地基准联赛（不调用商业模型）：
 
 ```powershell
 python league.py doctor
