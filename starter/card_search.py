@@ -86,18 +86,19 @@ _LEGALITY_CACHE: dict[Path, tuple[int, object]] = {}
 
 def load_legality_module(explicit_catalog: Path | None = None):
     for root in _candidate_roots(explicit_catalog):
-        mod_path = (root / "legality.py").resolve()
-        if mod_path.is_file():
-            mtime_ns = mod_path.stat().st_mtime_ns
-            cached = _LEGALITY_CACHE.get(mod_path)
-            if cached is not None and cached[0] == mtime_ns:
-                return cached[1]
-            spec = importlib.util.spec_from_file_location("_cricket_legality", mod_path)
-            if spec and spec.loader:
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                _LEGALITY_CACHE[mod_path] = (mtime_ns, module)
-                return module
+        for candidate in (root / "legality.py", root / "src" / "legality.py"):
+            mod_path = candidate.resolve()
+            if mod_path.is_file():
+                mtime_ns = mod_path.stat().st_mtime_ns
+                cached = _LEGALITY_CACHE.get(mod_path)
+                if cached is not None and cached[0] == mtime_ns:
+                    return cached[1]
+                spec = importlib.util.spec_from_file_location("_cricket_legality", mod_path)
+                if spec and spec.loader:
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    _LEGALITY_CACHE[mod_path] = (mtime_ns, module)
+                    return module
     raise FileNotFoundError("could not locate legality.py in workspace")
 
 

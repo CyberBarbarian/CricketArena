@@ -2,6 +2,7 @@
 /engine/target/
 /.arena/
 /video_studio/
+/ygo/
 /.agents/
 /.remotion/
 __pycache__/

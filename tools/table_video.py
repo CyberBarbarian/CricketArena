@@ -12,7 +12,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageColor
 import numpy as np
 from match_video import COL, TEAM, WHITE, GRAY, SRC, OUT, label, imageio_ffmpeg
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import judge
 
 W,H=1440,810

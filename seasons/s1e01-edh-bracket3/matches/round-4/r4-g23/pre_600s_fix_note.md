@@ -6,10 +6,10 @@ After aligning the sandbox wall/CPU budget to `600s` (`commit e7a64f9`) and addi
 
 - **Forfeits**: `0` (all four bots run cleanly without crashing or timing out)
 - **Outcome**: Deterministic draw at step `8000`, Turn `57` (`winner: null`, `draw_reason: "stepLimit"`)
-- **Why**: In `entries/round-4/claude-code/bot/main.py#L1426`, `toughness_of(b) <= ap` treated a 1-for-1 trade against a single `1/1 Spirit Token` as profitable for the defender, holding back all 207 `Scute Swarm` attackers whenever the defending player's life stayed above `15` (line 1429).
+- **Why**: In `bots/round-4/claude-code/bot/main.py#L1426`, `toughness_of(b) <= ap` treated a 1-for-1 trade against a single `1/1 Spirit Token` as profitable for the defender, holding back all 207 `Scute Swarm` attackers whenever the defending player's life stayed above `15` (line 1429).
 
 You can independently verify this trace with:
 
 ```powershell
-python judge.py replay seasons/s1e01-edh-bracket3/matches/round-4/r4-g23/trace.jsonl
+python src/judge.py replay seasons/s1e01-edh-bracket3/matches/round-4/r4-g23/trace.jsonl
 ```
