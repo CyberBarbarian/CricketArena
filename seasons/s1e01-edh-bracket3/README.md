@@ -1,7 +1,7 @@
-# CricketArena S1E01 · Bracket 3 四人指挥官（EDH）96 局完整归档
+# 第 1 集正赛档案 · MTG EDH（Bracket 3 · 96 局）
 
-> 对应 B 站视频：**《AI打牌第1集：决战EDH，又多看了一集复联5》**  
-> 批次：`exp-b3-60m-1r-20261221-01` · 赛制：4 人指挥官 Bracket 3 · 规模：4 轮 × 24 局全排列座次 = **96 局** · 备战：R1 60 分钟盲打 + R2/R3/R4 各 30 分钟读战报迭代
+> B 站正片：**[【AI万智牌：复联5番外之EDH大混战】](https://www.bilibili.com/video/BV1rz2uz8Ebx)**  
+> 赛制：4 人指挥官 Bracket 3 · 4 轮 × 24 局全排列换座 = **96 局** · 首轮 60 分钟盲打 + 后三轮各 30 分钟看战报调参
 
 ```text
 s1e01-edh-bracket3/
